@@ -69,27 +69,6 @@ npm run build  # 类型检查并生成 dist/guangya-tools.user.js
 
 真实接口已在隔离的临时目录中验证：分页列表、跨域鉴权复用、移动任务、任务轮询、普通删除进入回收站。测试临时目录只进入回收站，没有永久删除。
 
-## 首次上传 GitHub
-
-在 GitHub 创建一个空仓库并选择可见性。创建时将 README、`.gitignore` 和许可证的初始化选项留空，首次提交使用本地现有文件。
-
-在项目根目录执行以下命令，检查准备提交的文件。
-
-```bash
-git add .
-git diff --cached --stat
-git diff --cached --name-only
-```
-
-确认暂存清单后执行以下命令。把 `YOUR-ACCOUNT` 和 `YOUR-REPOSITORY` 替换为你的 GitHub 账号和仓库名。
-
-```bash
-git commit -m "Initial commit"
-git branch -M main
-git remote add origin https://github.com/YOUR-ACCOUNT/YOUR-REPOSITORY.git
-git push -u origin main
-```
-
 ## 许可证
 
 本项目采用 MIT 许可证。 [LICENSE](LICENSE)
