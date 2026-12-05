@@ -1,0 +1,112 @@
+/* Explicit opt-in: these rules never style the host website's dialogs. */
+.gya-dialog-theme {
+  --gya-accent: #ea580c;
+  --gya-border: #e2e8f0;
+  --gya-muted: #64748b;
+  --gya-radius: 12px;
+}
+.gya-dialog-theme.gya-dialog-theme {
+  box-sizing: border-box;
+  padding: 20px;
+  background: rgb(15 23 42 / 42%);
+  backdrop-filter: none;
+  color: #1e293b;
+  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.gya-dialog-theme.gya-dialog-theme :is(.gya-panel, .gya-cloud-panel, .gya-folder-panel, .gya-confirm-dialog) {
+  box-sizing: border-box;
+  min-width: 0;
+  border: 1px solid var(--gya-border);
+  border-radius: var(--gya-radius);
+  background: #fff;
+  box-shadow: 0 18px 60px rgb(15 23 42 / 20%);
+}
+.gya-dialog-theme.gya-dialog-theme :is(.gya-panel-header, .gya-cloud-header, .gya-folder-panel > header) {
+  flex: none;
+  gap: 16px;
+  padding: 18px 22px;
+  background: #fff;
+  border-bottom: 1px solid var(--gya-border);
+}
+.gya-dialog-theme.gya-dialog-theme :is(.gya-panel-body, .gya-cloud-body) {
+  min-height: 0;
+  padding: 18px 22px;
+  background: #fafbfc;
+  overscroll-behavior: contain;
+}
+.gya-dialog-theme.gya-dialog-theme :is(.gya-panel-footer, .gya-cloud-footer, .gya-folder-panel > footer) {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0;
+  padding: 14px 22px;
+  background: #fff;
+  border-top: 1px solid var(--gya-border);
+  box-shadow: none;
+}
+.gya-dialog-theme.gya-dialog-theme :is(.gya-title-icon, .gya-title-wrap > .gya-title-icon) { display: none; }
+.gya-dialog-theme.gya-dialog-theme :is(h2, h3) { font-size: 18px; line-height: 1.4; }
+.gya-dialog-theme.gya-dialog-theme .gya-card {
+  padding: 16px;
+  border-radius: 10px;
+  border-color: var(--gya-border);
+  box-shadow: none;
+}
+.gya-dialog-theme.gya-dialog-theme :is(.gya-directory-chip, .gya-count-chip) {
+  padding: 4px 9px;
+  border-color: var(--gya-border);
+  background: #f8fafc;
+  color: #475569;
+  border-radius: 6px;
+}
+.gya-dialog-theme.gya-dialog-theme :is(input, select, textarea, button) { font: inherit; }
+.gya-dialog-theme.gya-dialog-theme :is(input:not([type=checkbox]):not([type=radio]), select, textarea) {
+  box-sizing: border-box;
+  min-width: 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  padding: 8px 10px;
+  background: #fff;
+  color: #1e293b;
+}
+.gya-dialog-theme.gya-dialog-theme :is(input[type=checkbox], input[type=radio]) { accent-color: var(--gya-accent); }
+.gya-dialog-theme.gya-dialog-theme :is(.gya-primary, .gya-secondary, .gya-danger) {
+  min-height: 36px;
+  padding: 8px 14px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.gya-dialog-theme.gya-dialog-theme .gya-primary { background: var(--gya-accent); color: #fff; }
+.gya-dialog-theme.gya-dialog-theme .gya-secondary { background: #fff; border-color: #cbd5e1; color: #334155; }
+.gya-dialog-theme.gya-dialog-theme .gya-danger { background: #dc2626; color: #fff; }
+.gya-dialog-theme.gya-dialog-theme :is(button, input, select, textarea):disabled { opacity: .5; cursor: not-allowed; }
+.gya-dialog-theme.gya-dialog-theme :is(button, input, select, textarea, summary):focus-visible {
+  outline: 3px solid rgb(234 88 12 / 25%);
+  outline-offset: 2px;
+}
+.gya-dialog-theme.gya-dialog-theme button:not(:disabled):hover { filter: brightness(.97); }
+.gya-dialog-theme.gya-dialog-theme :is(th, td) { padding: 10px 12px; }
+.gya-dialog-theme.gya-dialog-theme .gya-progress-track span { background: var(--gya-accent); }
+.gya-dialog-theme .gya-settings { margin-top: 12px; border-top: 1px solid var(--gya-border); padding-top: 12px; }
+.gya-dialog-theme .gya-settings > summary { cursor: pointer; color: #475569; font-weight: 600; }
+.gya-dialog-theme .gya-settings[open] > summary { margin-bottom: 12px; }
+.gya-dialog-theme .gya-scope-summary { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0 0 16px; color: #475569; }
+.gya-dialog-theme .gya-empty-state { padding: 28px 16px; text-align: center; color: var(--gya-muted); border: 1px dashed var(--gya-border); border-radius: 8px; background: #fff; }
+.gya-dialog-theme .gya-table-wrap { overscroll-behavior: contain; }
+@media (max-width: 700px) {
+  .gya-dialog-theme.gya-dialog-theme { padding: 8px; }
+  .gya-dialog-theme.gya-dialog-theme :is(.gya-panel, .gya-cloud-panel, .gya-folder-panel) { width: 100%; max-height: calc(100dvh - 16px); }
+  .gya-dialog-theme.gya-dialog-theme :is(.gya-panel-header, .gya-cloud-header, .gya-panel-body, .gya-cloud-body, .gya-panel-footer, .gya-cloud-footer) { padding: 14px; }
+  .gya-dialog-theme.gya-dialog-theme .gya-directory-chip { display: block; max-width: 110px; font-size: 12px; }
+  .gya-dialog-theme.gya-dialog-theme .gya-header-side { min-width: 0; gap: 6px; }
+  .gya-dialog-theme.gya-dialog-theme .gya-count-chip { display: none; }
+  .gya-dialog-theme.gya-dialog-theme :is(.gya-panel-footer, .gya-cloud-footer) { align-items: stretch; flex-direction: column; }
+  .gya-dialog-theme.gya-dialog-theme .gya-footer-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .gya-dialog-theme.gya-dialog-theme .gya-footer-actions button { flex: 1 1 auto; width: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .gya-dialog-theme *, .gya-dialog-theme *::before, .gya-dialog-theme *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+}

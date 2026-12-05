@@ -1,0 +1,146 @@
+:host {
+  display: block;
+  min-width: 240px;
+  max-width: 600px;
+  height: 48px;
+  margin-left: 16px;
+  align-self: center;
+  flex: 1 1 360px;
+  overflow: hidden;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+:host([data-layout="full"]) {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  height: 160px;
+  margin: 0 12px 0 0;
+  align-self: stretch;
+  flex: none;
+}
+
+* { box-sizing: border-box; }
+
+.gyvc {
+  position: relative;
+  width: 100%;
+  height: 48px;
+  margin: 0;
+  border-radius: 6px;
+  background: #f4f6f8;
+}
+
+:host([data-layout="full"]) .gyvc {
+  height: 144px;
+  margin: 6px 0 10px;
+  border-radius: 8px;
+}
+
+.gyvc__skeleton {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, #edf0f2 25%, #f8f9fa 50%, #edf0f2 75%);
+  background-size: 200% 100%;
+  overflow: hidden;
+  border-radius: inherit;
+  animation: gyvc-loading 1.4s infinite;
+}
+
+.gyvc__error {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  place-items: center;
+  color: #8a4b4b;
+  font-size: 13px;
+}
+
+.gyvc__frames {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  width: 100%;
+  height: 100%;
+  gap: 3px;
+  overflow: hidden;
+  border-radius: inherit;
+  background: #e5e7eb;
+}
+
+.gyvc__frame {
+  position: relative;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  isolation: isolate;
+  border: 0;
+  background: #111827;
+  cursor: zoom-in;
+}
+
+.gyvc__frame:hover { opacity: .9; }
+
+.gyvc__frame-image {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  pointer-events: none;
+}
+
+.gyvc__frame-background {
+  object-fit: cover;
+  filter: blur(12px) brightness(.72) saturate(.9);
+  transform: scale(1.12);
+}
+
+.gyvc__frame-foreground {
+  z-index: 1;
+  object-fit: contain;
+}
+
+.gyvc__frames-error {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  color: #fff;
+  background: rgba(54, 18, 18, .78);
+  text-align: center;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .7);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+@keyframes gyvc-loading {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+
+@media (max-width: 1280px) {
+  :host(:not([data-layout="full"])) {
+    min-width: 180px;
+    max-width: 480px;
+    height: 44px;
+    margin-left: 10px;
+  }
+
+  :host(:not([data-layout="full"])) .gyvc { height: 44px; }
+}
+
+@media (max-width: 760px) {
+  :host(:not([data-layout="full"])) {
+    height: 40px;
+    margin-left: 8px;
+  }
+
+  :host(:not([data-layout="full"])) .gyvc { height: 40px; }
+  .gyvc__frames { gap: 1px; }
+}

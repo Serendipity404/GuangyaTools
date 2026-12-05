@@ -1,0 +1,33 @@
+{
+  "name": "guangya-tools-userscript",
+  "version": "0.1.20",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@cbingbing/demuxer": "^2.4.1",
+    "hls.js": "^1.6.17",
+    "m3u8-parser": "^7.2.0",
+    "vue": "^3.5.41"
+  },
+  "devDependencies": {
+    "@types/m3u8-parser": "^7.2.6",
+    "@types/node": "^24.0.0",
+    "@types/tampermonkey": "^5.0.5",
+    "@vitejs/plugin-vue": "^6.0.8",
+    "@vue/test-utils": "^2.4.11",
+    "fake-indexeddb": "^6.2.5",
+    "jsdom": "^30.0.1",
+    "typescript": "^5.9.3",
+    "vite": "^8.2.1",
+    "vite-plugin-monkey": "^8.1.0",
+    "vitest": "^4.1.10",
+    "vue-tsc": "^3.2.5"
+  }
+}
