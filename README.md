@@ -23,6 +23,12 @@ npm ci
 npm run build
 ```
 
+这些命令生成内嵌解码器的单文件版。**发布或同步到 Greasy Fork 时**，请再运行 `npm run build:greasyfork`，使用 `dist/greasyfork/guangya-tools.user.js`。同步版保留可读源码，构建时检查 2,097,152 字符上限。脚本管理器在安装或更新时通过 `@resource` 获取固定 Git 提交中的解码组件并校验 SHA-256。首次使用扩展格式时再解压、校验和编译。安装时需要能访问 `raw.githubusercontent.com`。两版只需安装一个。
+
+Greasy Fork 的[固定同步地址](https://raw.githubusercontent.com/Serendipity404/GuangyaTools/master/release/guangya-tools.user.js)指向 `master` 分支的 `release/guangya-tools.user.js`。发布前运行 `npm run build:greasyfork`，校验通过后将 `dist/greasyfork/guangya-tools.user.js` 复制到该路径，与源码一起提交。
+
+更新解码组件时，先将新资源发布到 GitHub，再将 `vite.config.ts` 中的 `decoderRevision` 指向包含该文件的完整提交 ID，并检查同步版资源地址返回的文件与本地校验值一致。
+
 构建完成后，在 Tampermonkey 或 Violentmonkey 的管理面板导入 `dist/guangya-tools.user.js`。如果扩展的导入功能无法直接打开 `.user.js` 文件，可新建脚本、粘贴该文件的完整内容并保存。更新时拉取新版源码，重新安装依赖并构建，然后用新版文件更新已安装的脚本。
 
 打开 `https://www.guangyapan.com/#/home/all` 并登录。工具栏保留「快捷云添」「批量重命名」「播放」和「更多」。清理文件、解散子目录和视频缩略图开关在「更多」里。窄窗口下快捷栏位于右下角，重命名和播放也会收进「更多」。缩略图默认关闭，播放器和缩略图偏好会跨刷新保存。
@@ -62,7 +68,7 @@ PotPlayer 模式面向 Windows Chrome/Edge，需要先安装 PotPlayer，并确�
 
 这些格式需要浏览器支持 WebAssembly、Worker、OffscreenCanvas 和 gzip 解压。支持 JSPI 时优先使用原生接口，缺少 JSPI 时自动使用内置 Asyncify。115 浏览器 125.0.6422.61 的独立测试环境中，WMV2 和 H.264 AVI 样本均生成 5 张缩略图。每次扩展格式提帧最多发出 32 次媒体请求，按 512 KiB 分块，累计读取预算 16 MiB。服务器忽略 Range 时会取消响应，浏览器底层实际接收的字节数可能略多。索引不完整、关键帧稀疏或达到预算时可能只显示部分画面。可以手动重试，或选择原生播放。
 
-扩展格式的解封装和软件解码均在本机完成。组件随脚本分发，第一次用到时才解压、校验和编译。单个 Worker 的 WASM 线性内存上限为 192 MiB，一次最多运行一个。切换目录或取消时终止 Worker，已编译模块可在当前页面复用。构建和许可证见 [解码组件说明](tools/video-decoder/README.md)。
+扩展格式的解封装和软件解码均在本机完成。单文件版内嵌组件，Greasy Fork 版由脚本管理器单独缓存组件。两版都在第一次用到时解压、校验和编译。单个 Worker 的 WASM 线性内存上限为 192 MiB，一次最多运行一个。切换目录或取消时终止 Worker，已编译模块可在当前页面复用。构建和许可证见 [解码组件说明](tools/video-decoder/README.md)。
 
 ## 安全行为
 

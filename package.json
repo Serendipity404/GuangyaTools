@@ -1,12 +1,13 @@
 {
   "name": "guangya-tools-userscript",
-  "version": "0.1.20",
+  "version": "0.1.21",
   "private": true,
   "license": "MIT AND LGPL-2.1-or-later",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
+    "build:greasyfork": "vue-tsc --noEmit && vite build --mode greasyfork && node tools/check-greasyfork.mjs",
     "build:decoder": "bash tools/video-decoder/build.sh",
     "test": "vitest run",
     "test:watch": "vitest"

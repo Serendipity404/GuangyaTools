@@ -1,3 +1,4 @@
+import { GM_getResourceURL } from '$'
 import { preferWebCodecs } from './videoExtractionStrategy'
 import decoderAsset from '../assets/video-decoder.wasm.gz?url&inline'
 import workerSource from './legacyVideo.worker.js?raw'
@@ -8,11 +9,16 @@ import type { CoverFrame } from '@/types/guangya'
 
 let compiled: Promise<WebAssembly.Module> | undefined
 async function readAsset(asset: string) {
-  if (!asset.startsWith('data:')) return new Uint8Array(await (await fetch(asset)).arrayBuffer())
+  if (!asset) throw new Error('Missing decoder resource')
+  if (!asset.startsWith('data:')) {
+    const response = await fetch(asset)
+    if (!response.ok) throw new Error('Decoder resource unavailable')
+    return new Uint8Array(await response.arrayBuffer())
+  }
   return Uint8Array.from(atob(asset.slice(asset.indexOf(',') + 1)), c => c.charCodeAt(0))
 }
 async function compileDecoder() {
-  const bytes = await readAsset(decoderAsset)
+  const bytes = await readAsset(import.meta.env.MODE === 'greasyfork' ? GM_getResourceURL('gyDecoder') : decoderAsset)
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))
   const wasm = await new Response(stream).arrayBuffer()
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', wasm))
