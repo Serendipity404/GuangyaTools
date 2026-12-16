@@ -1,49 +1,60 @@
-# 光鸭网盘清理与解散工具
+# 光鸭网盘工具箱 · GuangyaTools
 
-基于 Vue 3、TypeScript 和 `vite-plugin-monkey` 的光鸭网盘 userscript，当前实现：
+**简体中文** · [English](README.en.md) · [日本語](README.ja.md)
 
-- **清理文件**：按后缀、文件类型、文件名关键词、目录名关键词、最大大小、包含/完整匹配、大小写和正则进行预扫描；由用户最终勾选后分批移入回收站。
-- **解散子目录**：递归扫描选中目录；重名处理可选择“保留不处理（安全，默认）”、“按光鸭网盘默认操作”（通常自动追加 `(1)`、`(2)` 等）或“回收候选重名文件”；重新扫描确认无文件后，才把对应空目录移入回收站。
-- **批量重命名**：对当前选中的文件和目录执行普通/正则替换、前后缀、递增序号及逐项编辑；默认保留文件扩展名，支持跳过冲突或自动追加 `(1)`、`(2)`，并可安全处理名称互换。
+在光鸭网盘网页版批量整理文件、提交云添加任务、预览视频。安装后，常用操作就出现在文件列表上方。
 
-不实现 SHA1 清理，不调用清空回收站或永久删除。
+**[在 Greasy Fork 安装](https://greasyfork.org/zh-CN/scripts/590593)** · [从 GitHub 安装](https://raw.githubusercontent.com/Serendipity404/GuangyaTools/master/release/guangya-tools.user.js) · [完整源码](https://github.com/Serendipity404/GuangyaTools/tree/master) · [反馈问题](https://github.com/Serendipity404/GuangyaTools/issues)
 
-## 安装
+## 快速上手
+
+1. 在浏览器安装 [Tampermonkey](https://www.tampermonkey.net/) 或 [Violentmonkey](https://violentmonkey.github.io/)。
+2. 任选上方一个安装入口，在脚本管理器中确认安装。安装和更新时需能访问 `raw.githubusercontent.com` 以下载视频解码组件。
+3. 登录[光鸭网盘](https://www.guangyapan.com/#/home/all)，刷新文件列表页面。窄窗口下，工具栏位于右下角。
+
+**想先看视频截图？** 打开「更多」→「视频缩略图」。首次安装默认关闭，开启后会记住设置。回收站仅显示网盘原生图标。
+
+## 常用操作
+
+| 想做什么 | 从哪里开始 | 操作范围 |
+| --- | --- | --- |
+| 添加链接或 BT 种子 | 快捷云添 | 每行粘贴一条链接。提交后点「继续添加」可沿用保存位置。 |
+| 批量改名 | 批量重命名 | 支持替换、正则、前后缀和编号。未勾选时读取当前目录的直接子项，默认保留扩展名。 |
+| 清理文件 | 更多 → 清理文件 | 按后缀、类型、名称或大小扫描，核对并勾选后移入回收站。 |
+| 减少目录层级 | 更多 → 解散子目录 | 先预览。可将文件归入各自选中的目录，或统一移到当前目录。默认跳过重名项。 |
+| 查看视频画面 | 更多 → 视频缩略图 | 每个视频最多显示 5 张。列表中等比铺满，点击查看完整画面，用方向键切换。 |
+| 直接播放 | 播放 ▾ | 选择光鸭原生播放器或 PotPlayer，然后单击列表中的视频标题或网格卡片。 |
+
+> [!IMPORTANT]
+> 重命名预览每页 50 项，确认后会处理所有页。解散子目录时请核对目标位置，未选中文件夹时会处理当前目录下的子目录。取消操作会停止后续提交，服务器已接受的任务可能继续执行。
+
+## 视频与隐私
+
+- **缩略图**优先使用网盘提供的兼容视频流。MP4、MOV、MKV、WebM 通常由浏览器提帧，HLS 可按分片读取。AVI、FLV、WMV、RM/RMVB 可使用内置 FFmpeg 在本地解码，无需安装桌面版 FFmpeg。
+- **只有部分画面**时，可点「重试缺失画面」。索引、编码、设备支持和读取预算都会影响结果。扩展格式每次提帧最多请求 32 次，读取预算为 16 MiB。缩略图缓存在浏览器的 IndexedDB 中。
+- **PotPlayer** 适用于 Windows 上的 Chrome 或 Edge，需要安装播放器并注册 `potplayer:` 协议。播放失败时可换画质或点「重新获取地址并播放」。临时地址含签名，请勿公开分享。
+- **账号与文件**使用当前登录会话访问光鸭接口。工具箱不会清空回收站或永久删除文件。若网络中断导致操作结果不明，请先刷新列表核对，再决定是否重试。
+
+## 从源码构建
+
+完整项目在 **`master` 分支**。普通安装无需 Node.js。开发环境使用 Node.js 22.22.2+（22.x）、24.15.0+（24.x）或 26+，以及 npm。
 
 ```bash
-npm install
+git clone --branch master https://github.com/Serendipity404/GuangyaTools.git
+cd GuangyaTools
+npm ci
+npm test
 npm run build
+npm run build:greasyfork
 ```
 
-然后在 Tampermonkey 或 Violentmonkey 中安装：
+| 产物 | 用途 |
+| --- | --- |
+| `dist/guangya-tools.user.js` | 内嵌解码器的独立版，适合无法从 GitHub 单独下载组件的环境。 |
+| `dist/greasyfork/guangya-tools.user.js` | Greasy Fork 同步版，使用固定版本和 SHA-256 校验的 `@resource`，构建时检查字符上限。 |
 
-```text
-dist/guangya-tools.user.js
-```
+[使用与开发详解](https://github.com/Serendipity404/GuangyaTools/blob/master/docs/guide.zh-CN.md) · [解码组件构建](https://github.com/Serendipity404/GuangyaTools/blob/master/tools/video-decoder/README.md) · [性能测试](https://github.com/Serendipity404/GuangyaTools/blob/master/tools/video-benchmark/README.md)
 
-打开 `https://www.guangyapan.com/#/home/all` 并登录。脚本会在光鸭原生工具栏旁显示“清理文件”、“解散子目录”和“批量重命名”。
+## 许可证
 
-## 安全行为
-
-- 在 `document-start` 捕获页面发往 `api.guangyapan.com` 的最新鉴权上下文；不会把 token 输出到日志或 UI。
-- 所有移动和删除固定最多 50 项一批，并等待服务端任务进入成功/失败终态；解散子目录移动时会先按来源父目录分组，避免光鸭接口返回“父目录不一致”。
-- 清理/解散的预扫描会显示进度条、百分比、当前页/目录和累计项目数；递归扫描时已发现目录总数会动态增长。
-- 点击“开始解散”后也会显示整体执行进度，状态文字包含当前选中目录、当前阶段和正在移动的来源子文件夹。
-- 清理前显示结果表，只有用户最终勾选的项目会被处理。
-- 批量重命名只处理当前选中项；执行前实时预览并复刻光鸭原生名称校验（255 字符、非法字符、保留名、点号边界等）。
-- 重命名冲突可选择跳过，或在扩展名前自动追加 `(1)`、`(2)`；名称互换/循环使用临时名称中转，循环失败时会逆序尝试回滚并显示残留风险。
-- 重名策略默认是安全跳过：目标目录已有同名文件/目录时跳过；候选文件之间重名时移动第 1 个、跳过后续同名项。也可选择交给光鸭默认处理，由服务端通常追加 `(1)`、`(2)` 等；最终行为以光鸭服务端为准。
-- 第三种“回收候选重名文件”只回收子目录里的候选重名文件，不处理目标目录中原有同名文件；候选文件原来的直接父目录仅在复扫确认没有其他文件后才回收。
-- 存在未移动文件、删除失败或扫描失败时，对应非空/不确定目录会保留。
-- 取消只阻止后续批次；已经提交的服务端任务仍会等待终态。
-- SPA 目录变化会关闭面板并取消后续操作。
-- 解散结果会按目录展开显示冲突文件、保留目录和失败批次错误；可点击“复制失败/保留详情”生成诊断文本。
-
-## 验证
-
-```bash
-npm test       # 核心规则和批处理测试
-npm run build  # 类型检查并生成 userscript
-```
-
-真实接口已在隔离的临时目录中验证：分页列表、跨域鉴权复用、移动任务、任务轮询、普通删除进入回收站。测试临时目录只进入回收站，没有永久删除。
+工具箱代码采用 [MIT](https://github.com/Serendipity404/GuangyaTools/blob/master/LICENSE)，FFmpeg 解码组件采用 [LGPL-2.1-or-later](https://github.com/Serendipity404/GuangyaTools/blob/master/tools/video-decoder/COPYING.LGPLv2.1)。
