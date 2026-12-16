@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
+import { normalizeVideoFile } from './authCapture'
 import { resolveDirectPlaybackTarget } from '@/services/videoDirectPlayback'
 import type { VideoFileRecord } from '@/types/guangya'
 
@@ -51,6 +52,16 @@ beforeEach(() => {
 })
 
 describe('resolveDirectPlaybackTarget', () => {
+  it.each(['avi', 'FLV', 'asf', 'wmv', 'rm', 'RMVB'])('recognises %s in API data and both layouts', ext => {
+    const fileName = `fixture.${ext}`
+    const record = normalizeVideoFile({ fileName, fileId: 'fixture' })!
+    expect(record).toBeDefined()
+    const list = listFixture(fileName)
+    list.title.querySelector('[data-ui="file-icon"]')?.remove()
+    expect(resolveDirectPlaybackTarget(eventFor(list.label), [record]).kind).toBe('resolved')
+    expect(resolveDirectPlaybackTarget(eventFor(gridFixture(fileName).thumbnail), [record]).kind).toBe('resolved')
+  })
+
   it('resolves a unique video from the list title area', () => {
     const { label } = listFixture()
     expect(resolveDirectPlaybackTarget(eventFor(label), [video()])).toEqual({ kind: 'resolved', file: video() })

@@ -1,9 +1,20 @@
-import { flushPromises, mount } from '@vue/test-utils';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DOMWrapper, enableAutoUnmount, flushPromises, mount as mountVue } from '@vue/test-utils';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import CloudAddPanel from './CloudAddPanel.vue';
 import type { CloudAddApi, CloudResolveData, CloudTorrentResolveData } from '../services/cloudAdd';
 import { loadCloudAddPreferences } from '../services/cloudAddPreferences';
 import { __resetMonkeyStorage } from '../test/monkeyStub';
+
+enableAutoUnmount(afterEach);
+
+function mount(component: typeof CloudAddPanel, options: { props: InstanceType<typeof CloudAddPanel>['$props']; attachTo?: HTMLElement }) {
+  const wrapper = mountVue(component, options);
+  const drawer = new DOMWrapper(document.body.querySelector<HTMLElement>('[data-test="cloud-add-panel"]')!);
+  return Object.assign(drawer, {
+    emitted: wrapper.emitted.bind(wrapper),
+    unmount: () => wrapper.unmount(),
+  });
+}
 
 const directory = {
   id: 'current',
@@ -77,6 +88,29 @@ describe('CloudAddPanel', () => {
     expect(destination.attributes('title')).toBe('全部文件/父目录/当前目录');
     wrapper.unmount();
   });
+  it('selects only the link field via mouse, Ctrl+A or Meta+A and replaces the selection', async () => {
+    const wrapper = mount(CloudAddPanel, { props: { api: createApi(), directory, accountId: 'selection' } });
+    const select = wrapper.get('[data-test="select-all-links"]');
+    const input = wrapper.get('[data-test="cloud-link-input"]');
+    const field = input.element as HTMLTextAreaElement;
+    expect(select.attributes('disabled')).toBeDefined();
+    await input.setValue('first\nsecond');
+    await select.trigger('click');
+    expect(document.activeElement).toBe(field);
+    expect([field.selectionStart, field.selectionEnd]).toEqual([0, field.value.length]);
+    for (const modifier of ['ctrlKey', 'metaKey']) {
+      field.setSelectionRange(1, 2);
+      await input.trigger('keydown', { key: 'a', [modifier]: true });
+      expect([field.selectionStart, field.selectionEnd]).toEqual([0, field.value.length]);
+    }
+    await input.trigger('paste', { clipboardData: { getData: () => 'replacement' } });
+    await flushPromises();
+    expect(field.value).toBe('replacement\n');
+    field.setSelectionRange(1, 2);
+    await input.trigger('keydown', { key: 'a', ctrlKey: true, shiftKey: true });
+    expect([field.selectionStart, field.selectionEnd]).toEqual([1, 2]);
+  });
+
   it('puts sequential and already-multiline pasted links on separate lines', async () => {
     const wrapper = mount(CloudAddPanel, { props: { api: createApi(), directory, accountId: 'account-paste' } });
     await flushPromises();
@@ -158,7 +192,7 @@ describe('CloudAddPanel', () => {
     expect(wrapper.get('.gya-footer-actions').text()).toContain('关闭');
 
     await wrapper.get('[data-test="cloud-close-success"]').trigger('click');
-    expect(wrapper.emitted('close')).toHaveLength(1);
+    expect(wrapper.emitted('finished')).toEqual([[[{ id: 'current', path: expect.any(String) }]]]);
     await wrapper.get('[data-test="cloud-view-tasks"]').trigger('click');
     expect(wrapper.emitted('viewTasks')).toHaveLength(1);
 
@@ -166,6 +200,20 @@ describe('CloudAddPanel', () => {
     expect(saved.preferCurrentFolder).toBe(true);
     expect(saved.recentFolders).toHaveLength(1);
     expect(saved.recentFolders[0]).toMatchObject({ id: 'current', name: '当前目录' });
+  });
+
+  it('returns from the folder picker without dismissing the drawer', async () => {
+    const wrapper = mount(CloudAddPanel, { props: { api: createApi(), directory, accountId: 'picker' } });
+    await flushPromises();
+    const opener = wrapper.get('[data-test="open-folder-picker"]');
+    (opener.element as HTMLElement).focus();
+    await opener.trigger('click');
+    await flushPromises();
+    const picker = document.querySelector<HTMLElement>('[data-test="folder-picker"]')!;
+    expect(document.activeElement).toBe(picker);
+    await new DOMWrapper(picker).trigger('keydown', { key: 'Escape' });
+    expect(document.activeElement).toBe(opener.element);
+    expect(wrapper.emitted('close')).toBeUndefined();
   });
 
   it('starts a fresh link round in the same folder and focuses the empty input', async () => {
@@ -200,6 +248,7 @@ describe('CloudAddPanel', () => {
       expect(wrapper.emitted('close')).toBeUndefined();
       expect(wrapper.emitted('viewTasks')).toBeUndefined();
 
+      expect(wrapper.emitted('finished')).toBeUndefined();
       await input.setValue('https://example.test/second');
       await wrapper.get('[data-test="submit-cloud"]').trigger('click');
       await flushPromises();
@@ -207,6 +256,8 @@ describe('CloudAddPanel', () => {
       expect(api.createCloudTask).toHaveBeenLastCalledWith({
         url: 'https://example.test/second', parentId: 'current',
       }, expect.any(Object));
+      await wrapper.get('[data-test="cloud-close-success"]').trigger('click');
+      expect(wrapper.emitted('finished')).toEqual([[[{ id: 'current', path: expect.any(String) }]]]);
       expect(wrapper.text()).toContain('已接受 1 项，失败 0 项，未提交 0 项');
     } finally {
       wrapper.unmount();

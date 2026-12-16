@@ -1,3 +1,4 @@
+import { legacyExtraction } from './videoFormats'
 import { GuangyaApi as BaseGuangyaApi, GuangyaApiError as BaseGuangyaApiError, type GuangyaApiDependencies } from './guangyaApi'
 import type { NetworkBridge } from '@/bridge/networkBridge'
 import type {
@@ -82,7 +83,7 @@ function containerAlias(value: string | undefined): string | undefined {
     return
   if (normalized.includes('mpegurl') || normalized.includes('m3u8') || normalized === 'hls')
     return 'hls'
-  if (normalized.includes('mp4') || normalized.includes('mpeg-4') || normalized.includes('mov'))
+  if (normalized.includes('mp4') || normalized.includes('mpeg-4') || normalized.includes('mov') || normalized.includes('quicktime'))
     return 'mp4'
   if (normalized.includes('mpegts') || normalized.includes('mp2t'))
     return 'mpegts'
@@ -201,6 +202,20 @@ function compatibilityRank(resource: VideoResource): number | undefined {
     return 6
 }
 
+// An empty rendition list can leave only the original returned by getDetail.
+// Missing metadata is inconclusive. Let the media element inspect this MP4.
+function unclassifiedMp4Original(detail: VideoDetail): VideoResource | undefined {
+  if (!/\.mp4$/i.test(detail.file.fileName.trim())) return
+  return detail.resources.find(resource => {
+    if (!resource.isOrigin || isHlsResource(resource)) return false
+    const { videoCodec, container, mimeType } = resource.info ?? {}
+    if (videoCodec && !['h264', 'hevc', 'av1', 'vp8', 'vp9'].includes(videoCodec)) return false
+    if (container && container !== 'mp4') return false
+    if (mimeType && !/^video\/mp4(?:;|$)/i.test(mimeType)) return false
+    return !videoCodec || (!container && !mimeType)
+  })
+}
+
 export function isChromeCompatibleResource(resource: VideoResource): boolean {
   return compatibilityRank(resource) !== undefined
 }
@@ -252,20 +267,27 @@ export function selectOriginalResource(
     ?? (resources.length === 1 ? resources[0] : undefined)
 }
 
+export function orderPotPlayerResources(resources: readonly VideoResource[], fileGcid?: string): VideoResource[] {
+  const original = resources.find(resource => resource.isOrigin === true)
+    ?? (fileGcid ? resources.find(resource => resource.gcid === fileGcid) : undefined)
+  const ordered = [...resources].sort((left, right) =>
+    Number(right === original) - Number(left === original)
+    || (resourceHeight(right) ?? -1) - (resourceHeight(left) ?? -1)
+    || (right.width ?? -1) - (left.width ?? -1)
+    || (right.bitRate ?? -1) - (left.bitRate ?? -1))
+  const seen = new Set<string>()
+  return ordered.filter(({ gcid }) => {
+    if (seen.has(gcid)) return false
+    seen.add(gcid)
+    return true
+  })
+}
+
 export function selectBestPlaybackResource(
   resources: readonly VideoResource[],
   fileGcid?: string,
 ): VideoResource | undefined {
-  const original = resources.find(resource => resource.isOrigin === true)
-    ?? (fileGcid ? resources.find(resource => resource.gcid === fileGcid) : undefined)
-  if (original)
-    return original
-  // No known original: prefer the highest known resolution, then bitrate.
-  // A stable sort preserves server order if all quality metadata is unknown.
-  return [...resources].sort((left, right) =>
-    (resourceHeight(right) ?? -1) - (resourceHeight(left) ?? -1)
-    || (right.width ?? -1) - (left.width ?? -1)
-    || (right.bitRate ?? -1) - (left.bitRate ?? -1))[0]
+  return orderPotPlayerResources(resources, fileGcid)[0]
 }
 
 function mergeDetailFile(file: VideoFileRecord, fileInfo: unknown, resources: VideoResource[]): VideoFileRecord {
@@ -389,6 +411,8 @@ export class VideoGuangyaApi extends BaseGuangyaApi {
         throw new VideoGuangyaApiError('NO_RESOURCE', message)
       }
       const detail: VideoDetail = { file: mergeDetailFile(file, data?.fileInfo, resources), resources }
+      const originalBytes = number(asRecord(data?.fileInfo)?.fileSize)
+      if (originalBytes && Number.isSafeInteger(originalBytes)) detail.fileSize = originalBytes
       if (this.detailCache.size >= DETAIL_CACHE_MAX) {
         const oldest = this.detailCache.keys().next().value
         if (oldest !== undefined)
@@ -405,8 +429,11 @@ export class VideoGuangyaApi extends BaseGuangyaApi {
   async getPlaybackCandidates(file: VideoFileRecord, signal?: AbortSignal): Promise<PlaybackCandidate[]> {
     const detail = await this.getDetail(file, signal)
     const resources = selectPlaybackResources(detail.resources)
-    if (!resources.length)
-      throw new VideoGuangyaApiError('NO_RESOURCE', '暂不支持该视频编码或封装格式')
+    if (!resources.length) {
+      const original = unclassifiedMp4Original(detail) ?? detail.resources.find(resource => legacyExtraction(file.fileName, resource))
+      if (!original) throw new VideoGuangyaApiError('NO_RESOURCE', '暂不支持该视频编码或封装格式')
+      resources.push(original)
+    }
     const duration = detail.file.duration
       ?? resources.map(resource => resource.info?.duration).find(value => value !== undefined)
     const contentIdentity = sourceIdentity(detail.file, duration)
@@ -416,6 +443,11 @@ export class VideoGuangyaApi extends BaseGuangyaApi {
         kind: sourceKind(resource),
         contentIdentity,
         capabilityKey: capabilityKey(resource),
+      }
+      const extraction = candidate.kind === 'hls' ? undefined : legacyExtraction(file.fileName, resource)
+      if (extraction) {
+        candidate.extraction = extraction
+        if (resource.isOrigin || resources.length === 1 && detail.resources.length === 1) candidate.fileSize = detail.fileSize
       }
       if (duration !== undefined)
         candidate.duration = duration
@@ -429,7 +461,7 @@ export class VideoGuangyaApi extends BaseGuangyaApi {
     signal?: AbortSignal,
     forceRefresh = false,
   ): Promise<PlaybackSource> {
-    const cacheKey = `${file.fileId}:${candidate.resource.gcid}:${candidate.contentIdentity}`
+    const cacheKey = `${file.fileId}:${candidate.resource.gcid}:${candidate.contentIdentity}:${candidate.extraction ?? ''}`
     const cached = this.signedSources.get(cacheKey)
     if (!forceRefresh && cached && cached.expiresAt > Date.now())
       return cached.source
@@ -450,6 +482,10 @@ export class VideoGuangyaApi extends BaseGuangyaApi {
         kind: candidate.kind === 'hls' || /\.m3u8(?:$|\?)/i.test(url) ? 'hls' : 'mp4',
         contentIdentity: candidate.contentIdentity,
       }
+      if (candidate.extraction && source.kind !== 'hls') {
+        source.extraction = candidate.extraction
+        source.fileSize = candidate.fileSize
+      }
       if (candidate.duration !== undefined)
         source.duration = candidate.duration
       this.signedSources.set(cacheKey, { source, expiresAt: Date.now() + 2 * 60_000 })
@@ -465,21 +501,27 @@ export class VideoGuangyaApi extends BaseGuangyaApi {
     return this.getPlaybackSourceForCandidate(file, candidates[0]!, signal, forceRefresh)
   }
 
-  async getBestPlaybackSource(file: VideoFileRecord, signal?: AbortSignal): Promise<PlaybackSource> {
+  async getBestPlaybackSource(file: VideoFileRecord, signal?: AbortSignal): Promise<PlaybackSource & { candidates: PlaybackCandidate[] }> {
     const detail = await this.getDetail(file, signal)
-    const resource = selectBestPlaybackResource(detail.resources, detail.file.gcid)
-    if (!resource)
-      throw new VideoGuangyaApiError('NO_RESOURCE', '视频暂无可用播放资源')
-    const duration = detail.file.duration ?? resource.info?.duration
-    const candidate: PlaybackCandidate = {
-      resource,
-      kind: sourceKind(resource),
-      contentIdentity: sourceIdentity(detail.file, duration),
-      capabilityKey: capabilityKey(resource),
+    const candidates = orderPotPlayerResources(detail.resources, detail.file.gcid).map(resource => {
+      const duration = detail.file.duration ?? resource.info?.duration
+      return {
+        resource, kind: sourceKind(resource), capabilityKey: capabilityKey(resource),
+        contentIdentity: sourceIdentity(detail.file, duration), duration,
+      }
+    })
+    // Sign only the chosen rendition. Limit automatic recovery to one additional request.
+    for (let attempt = 0; attempt < 2 && candidates.length; attempt++) {
+      signal?.throwIfAborted()
+      const candidate = candidates[attempt] ?? candidates[0]!
+      try {
+        const source = await this.getPlaybackSourceForCandidate(file, candidate, signal, attempt > 0)
+        return { ...source, candidates }
+      } catch (error) {
+        if (attempt || !(error instanceof VideoGuangyaApiError) || !['URL', 'NETWORK'].includes(error.code)) throw error
+      }
     }
-    if (duration !== undefined)
-      candidate.duration = duration
-    return this.getPlaybackSourceForCandidate(file, candidate, signal)
+    throw new VideoGuangyaApiError('NO_RESOURCE', '视频暂无可用播放资源')
   }
 
   async getOriginalPlaybackSource(

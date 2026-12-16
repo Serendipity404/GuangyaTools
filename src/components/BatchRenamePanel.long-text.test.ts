@@ -69,9 +69,7 @@ describe('BatchRenamePanel long find/replace editors', () => {
     expect(document.body.querySelector('.gya-panel-header')).toBeTruthy();
     expect(document.body.querySelector('.gya-panel-body')).toBeTruthy();
     expect(document.body.querySelector('.gya-panel-footer')).toBeTruthy();
-    expect(panelSource).toContain('display:grid;place-items:center');
-    expect(panelSource).toContain('max-height:min(920px,calc(100vh - 40px))');
-    expect(panelSource).not.toContain('display:flex;justify-content:flex-end');
+    expect(document.body.querySelector('.gya-drawer.is-wide')).toBeTruthy();
     expect(panelSource).toContain('.gya-replace-field,.gya-affix-field,.gya-sequence-field{grid-column:1/-1}');
     expect(panelSource).toContain('.gya-affix-grid{grid-template-columns:repeat(2,minmax(0,1fr))}');
     expect(panelSource).toContain('.gya-affix-grid>.gya-check{grid-column:1/-1}');
@@ -241,7 +239,7 @@ describe('BatchRenamePanel long find/replace editors', () => {
       (button as HTMLButtonElement).click();
       await flushPromises();
     };
-    await clickButton('开始重命名（', true);
+    await clickButton('重命名 ', true);
     await clickButton('开始重命名');
     expect(renameItem).toHaveBeenCalledWith('file', `${longManualName}.txt`, expect.anything());
     expect([...document.body.querySelectorAll('textarea')]

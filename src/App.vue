@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { unsafeWindow } from '$';
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import BatchRenamePanel from './components/BatchRenamePanel.vue';
 import CleanerPanel from './components/CleanerPanel.vue';
 import CloudAddPanel from './components/CloudAddPanel.vue';
@@ -27,10 +27,11 @@ import {
   getPageSelectionSnapshot,
   observePageState,
   requestNativeRefresh,
-  resolveSelectedItems,
+  waitAndRequestNativeRefresh,
 } from './services/pageAdapter';
+import { createEntryReads } from './services/entryReads';
 import { FileType, type DirectoryRef, type GuangyaItem } from './types';
-import type { PlaybackSource, VideoFileRecord } from './types/guangya';
+import type { PlaybackCandidate, PlaybackSource, VideoFileRecord } from './types/guangya';
 import type { VideoThumbnailControllerClient } from './services/videoThumbnailController';
 
 const props = defineProps<{
@@ -38,12 +39,16 @@ const props = defineProps<{
   networkBridge?: NetworkBridge;
 }>();
 const api = new GuangyaApi();
+let entryReads = createEntryReads(api);
+const renameSiblings = ref<GuangyaItem[]>();
 const videoApi = new VideoGuangyaApi();
 const directory = ref<DirectoryRef | null>(getCurrentDirectory());
 const renameSelectedCount = ref(0);
 const playableSelectedItem = ref<GuangyaItem | null>(null);
 const playbackMode = ref<VideoPlaybackMode>(loadVideoPlaybackSettings().mode);
 const playbackResolving = ref(false);
+type PlaybackSession = { file: VideoFileRecord; source: PlaybackSource; candidates: PlaybackCandidate[] };
+const lastPlayback = ref<PlaybackSession>();
 const flattenSelectedCount = ref(0);
 const selectionResolving = ref(false);
 const selectionFailed = ref(false);
@@ -105,6 +110,8 @@ function playbackScopeKey(currentDirectory: DirectoryRef | null, route: string):
 }
 
 function cancelPlayback(reason: string): void {
+  if (lastPlayback.value && notice.value?.action) notice.value = null;
+  lastPlayback.value = undefined;
   playbackController?.abort(new DOMException(reason, 'AbortError'));
   playbackController = undefined;
   playbackSelectionKey = undefined;
@@ -141,7 +148,7 @@ async function syncSelectionSummary(key: string, originDirectoryId: string, gene
   flattenSelectedCount.value = 0;
   playableSelectedItem.value = null;
   try {
-    const selected = await resolveSelectedItems(api);
+    const { selected } = await entryReads.readSelection();
     if (generation !== selectionGeneration
       || directory.value?.id !== originDirectoryId
       || selectionSnapshotKey(directory.value?.id) !== key) return;
@@ -172,6 +179,8 @@ function syncPageState(): void {
     videoApi.clearEphemeralUrls();
   }
   if (directoryChanged) {
+    closeMore();
+    cloudRefresh?.abort();
     playableSelectedItem.value = null;
     if (cloudAddOpen.value || cleanerOpen.value || flattenOpen.value || batchRenameOpen.value) {
       cloudAddOpen.value = false;
@@ -187,9 +196,10 @@ function syncPageState(): void {
 
   const key = selectionSnapshotKey(nextDirectory?.id);
   if (key === selectionKey) return;
-  if (playbackSelectionKey !== undefined)
+  if (playbackSelectionKey !== undefined || lastPlayback.value)
     cancelPlayback('选择项已经变化');
   selectionKey = key;
+  entryReads = createEntryReads(api);
   const generation = ++selectionGeneration;
   const selection = getPageSelectionSnapshot();
   if (!nextDirectory || selection.mode === 'none' || !authReady.value) {
@@ -230,12 +240,32 @@ function retrySelectionSummary(): void {
   syncPageState();
 }
 
+const moreOpen = ref(false);
+const moreButton = ref<HTMLButtonElement>();
+const tools = ref<HTMLElement>();
+function dismissMore(event: Event): void {
+  if (event.target !== moreButton.value && !tools.value?.contains(event.target as Node)) moreOpen.value = false;
+}
+async function openMoreWithKeyboard(): Promise<void> {
+  moreOpen.value = true;
+  await nextTick();
+  const menu = tools.value;
+  if (!menu || !moreOpen.value) return;
+  const root = getComputedStyle(menu).display === 'contents' ? menu.querySelector('.gya-options') : menu;
+  root?.querySelector<HTMLElement>('button:enabled, select:enabled')?.focus();
+}
+function closeMore(): void {
+  if (moreOpen.value) moreButton.value?.focus();
+  moreOpen.value = false;
+}
 function handleFlattenClick(): void {
+  closeMore();
   if (selectionFailed.value) retrySelectionSummary();
   else void openFlatten();
 }
 
 function handleBatchRenameClick(): void {
+  closeMore();
   if (selectionFailed.value) retrySelectionSummary();
   else void openBatchRename();
 }
@@ -243,9 +273,11 @@ function handleBatchRenameClick(): void {
 async function openFlatten(): Promise<void> {
   const originDirectoryId = directory.value?.id;
   if (originDirectoryId === undefined) return;
+  const scope = entryReads;
   resolving.value = 'flatten';
   try {
-    const selected = await resolveSelectedItems(api);
+    const { selected } = await scope.readSelection();
+    if (scope !== entryReads) return;
     if (directory.value?.id !== originDirectoryId || getCurrentDirectory()?.id !== originDirectoryId) {
       showNotice('目录已经变化，请重新选择项目后重试', 'warning');
       return;
@@ -266,7 +298,8 @@ async function openFlatten(): Promise<void> {
       showNotice('未能读取当前目录，请刷新页面后重试', 'warning');
       return;
     }
-    const children = await api.listAllChildren(current.id);
+    const children = await scope.listAllChildren(current.id);
+    if (scope !== entryReads) return;
     if (directory.value?.id !== originDirectoryId || getCurrentDirectory()?.id !== originDirectoryId) {
       showNotice('目录已经变化，请重新选择项目后重试', 'warning');
       return;
@@ -286,8 +319,23 @@ async function openFlatten(): Promise<void> {
 }
 
 function changePlaybackMode(event: Event): void {
-  const mode = (event.target as HTMLSelectElement).value as VideoPlaybackMode;
-  if (mode !== 'native' && mode !== 'potplayer') return;
+  const select = event.target as HTMLSelectElement;
+  const mode = select.value;
+  if (mode !== 'native' && mode !== 'potplayer') {
+    select.value = playbackMode.value;
+    const session = lastPlayback.value;
+    if (!session || playbackResolving.value) return;
+    if (mode === 'copy') copyAddress(session.source.url);
+    else if (mode === 'open-native') navigateToNativePlayer(session.file.fileId);
+    else {
+      const candidate = mode === 'refresh'
+        ? session.candidates.find(entry => entry.resource.gcid === session.source.resource.gcid)
+        : session.candidates[Number(mode)];
+      if (candidate) void playVideoFile(session.file, selectionKey, { session, candidate });
+    }
+    return;
+  }
+  cancelPlayback('已切换播放器');
   playbackMode.value = mode;
   const result = saveVideoPlaybackSettings(mode);
   showNotice(
@@ -298,28 +346,27 @@ function changePlaybackMode(event: Event): void {
   );
 }
 
+function copyAddress(url: string): void {
+  try {
+    copyPlaybackAddress(url);
+    showNotice('临时播放地址已复制，请尽快粘贴到 PotPlayer 打开', 'success');
+  } catch {
+    showNotice('复制失败，请检查剪贴板权限', 'error');
+  }
+}
 function offerPlaybackAddress(url: string, message: string, tone: NoticeTone): void {
-  showNotice(message, tone, {
-    label: '复制播放地址',
-    run: () => {
-      try {
-        copyPlaybackAddress(url);
-        showNotice('临时播放地址已复制，请尽快粘贴到 PotPlayer 打开', 'success');
-      } catch (error) {
-        showNotice(`复制失败：${error instanceof Error ? error.message : String(error)}`, 'error');
-      }
-    },
-  });
+  showNotice(message, tone, { label: '复制播放地址', run: () => copyAddress(url) });
 }
 
-function playbackQualityLabel(source: PlaybackSource): string {
+function playbackQualityLabel(source: Pick<PlaybackSource, 'resource'>): string {
   if (source.resource.isOrigin === true) return '原画';
   const height = source.resource.height
     ?? Number(source.resource.mediaName?.match(/(?:^|\D)(\d{3,4})p(?:\D|$)/i)?.[1]);
-  return Number.isFinite(height) && height > 0 ? `${height}P` : '最高可用画质（分辨率未知）';
+  return Number.isFinite(height) && height > 0 ? `${height}P` : '分辨率未知';
 }
 
-async function playVideoFile(file: VideoFileRecord, requiredSelectionKey?: string): Promise<void> {
+async function playVideoFile(file: VideoFileRecord, requiredSelectionKey?: string,
+  retry?: { session: PlaybackSession; candidate: PlaybackCandidate }): Promise<void> {
   const originScopeKey = observedPlaybackScopeKey;
   if (!directory.value || !authReady.value) return;
 
@@ -334,7 +381,9 @@ async function playVideoFile(file: VideoFileRecord, requiredSelectionKey?: strin
   playbackSelectionKey = requiredSelectionKey;
   playbackResolving.value = true;
   try {
-    const source = await videoApi.getBestPlaybackSource(file, controller.signal);
+    const source = retry
+      ? { ...await videoApi.getPlaybackSourceForCandidate(file, retry.candidate, controller.signal, true), candidates: retry.session.candidates }
+      : await videoApi.getBestPlaybackSource(file, controller.signal);
     if (controller.signal.aborted) return;
     const selectionChanged = requiredSelectionKey !== undefined
       && (selectionKey !== requiredSelectionKey || selectionSnapshotKey(directory.value?.id) !== requiredSelectionKey);
@@ -342,9 +391,10 @@ async function playVideoFile(file: VideoFileRecord, requiredSelectionKey?: strin
       showNotice(selectionChanged ? '选择项已经变化，已取消播放' : '目录或页面已经变化，已取消播放', 'warning');
       return;
     }
+    lastPlayback.value = { file, source, candidates: source.candidates ?? [] };
     try {
       launchPotPlayer(source.url);
-      offerPlaybackAddress(source.url, `已请求使用 PotPlayer 打开（${playbackQualityLabel(source)}）；如未唤起，可复制临时播放地址`, 'success');
+      offerPlaybackAddress(source.url, `已请求使用 PotPlayer 打开（${playbackQualityLabel(source)}）。如未唤起或播放失败，可从播放菜单重试`, 'success');
     } catch (error) {
       offerPlaybackAddress(
         source.url,
@@ -354,6 +404,7 @@ async function playVideoFile(file: VideoFileRecord, requiredSelectionKey?: strin
     }
   } catch (error) {
     if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return;
+    if (retry) lastPlayback.value = retry.session;
     showNotice(`获取最高可用画质播放地址失败：${error instanceof Error ? error.message : String(error)}`, 'error');
   } finally {
     if (playbackController === controller) {
@@ -411,15 +462,18 @@ function handleDirectPlaybackClick(event: MouseEvent): void {
 async function openBatchRename(): Promise<void> {
   const originDirectoryId = directory.value?.id;
   if (originDirectoryId === undefined) return;
+  const scope = entryReads;
   resolving.value = 'rename';
   try {
     const selection = getPageSelectionSnapshot();
-    const selected = selection.mode === 'none' ? [] : await resolveSelectedItems(api);
+    const { selected, siblings } = selection.mode === 'none' ? { selected: [], siblings: undefined } : await scope.readSelection();
+    if (scope !== entryReads) return;
     if (directory.value?.id !== originDirectoryId || getCurrentDirectory()?.id !== originDirectoryId) {
       showNotice('目录已经变化，请重新选择项目后重试', 'warning');
       return;
     }
     if (selected.length) {
+      renameSiblings.value = siblings;
       batchRenameItems.value = selected;
       batchRenameCurrentMode.value = false;
       batchRenameOpen.value = true;
@@ -429,7 +483,8 @@ async function openBatchRename(): Promise<void> {
       showNotice('未能读取选择项，请重新勾选文件或目录后重试', 'warning');
       return;
     }
-    const children = await api.listAllChildren(originDirectoryId);
+    const children = await scope.listAllChildren(originDirectoryId);
+    if (scope !== entryReads) return;
     if (directory.value?.id !== originDirectoryId || getCurrentDirectory()?.id !== originDirectoryId) {
       showNotice('目录已经变化，请重新选择项目后重试', 'warning');
       return;
@@ -438,6 +493,7 @@ async function openBatchRename(): Promise<void> {
       showNotice('当前目录没有可重命名的文件或文件夹', 'info');
       return;
     }
+    renameSiblings.value = undefined;
     batchRenameItems.value = children;
     batchRenameCurrentMode.value = true;
     batchRenameOpen.value = true;
@@ -446,6 +502,23 @@ async function openBatchRename(): Promise<void> {
   } finally {
     resolving.value = null;
   }
+}
+
+let cloudRefresh: AbortController | undefined;
+async function finishCloudAdd(destinations: Array<{ id: string; path: string }>): Promise<void> {
+  cloudAddOpen.value = false;
+  if (!destinations.some(folder => folder.id === directory.value?.id)) {
+    showNotice(`任务已提交，保存到 ${destinations.map(folder => folder.path).join('、')}`, 'success');
+    return;
+  }
+  cloudRefresh?.abort();
+  const controller = new AbortController();
+  cloudRefresh = controller;
+  const refreshed = await waitAndRequestNativeRefresh({ signal: controller.signal });
+  if (controller.signal.aborted) return;
+  cloudRefresh = undefined;
+  showNotice(refreshed ? '任务已提交，文件可能稍后出现' : '任务已提交，请手动刷新文件列表',
+    refreshed ? 'success' : 'warning');
 }
 
 function viewCloudAddTasks(): void {
@@ -479,7 +552,12 @@ onMounted(() => {
     const nextAccountId = extractCloudAddAccountId(context);
     const accountChanged = previousAccountId !== nextAccountId;
     if (previousAccountId && accountChanged) {
+      cloudRefresh?.abort();
+      closeMore();
       cloudAddOpen.value = false;
+      batchRenameOpen.value = cleanerOpen.value = flattenOpen.value = false;
+      renameSiblings.value = undefined;
+      batchRenameItems.value = [];
       cancelPlayback('登录账号已经变化');
       playableSelectedItem.value = null;
       videoApi.clearEphemeralUrls();
@@ -492,6 +570,8 @@ onMounted(() => {
       syncPageState();
     }
   });
+  document.addEventListener('pointerdown', dismissMore, true);
+  document.addEventListener('focusin', dismissMore, true);
   document.addEventListener('click', handleDirectPlaybackClick, true);
   syncPageState();
   stopThumbnailState = props.thumbnailController?.subscribe((enabled) => { videoThumbnailsEnabled.value = enabled; });
@@ -500,10 +580,14 @@ onMounted(() => {
   });
 });
 onBeforeUnmount(() => {
+  cloudRefresh?.abort();
+  entryReads = createEntryReads(api);
   selectionGeneration += 1;
   selectionResolving.value = false;
   cancelPlayback('页面组件已卸载');
   videoApi.clearEphemeralUrls();
+  document.removeEventListener('pointerdown', dismissMore, true);
+  document.removeEventListener('focusin', dismissMore, true);
   document.removeEventListener('click', handleDirectPlaybackClick, true);
   resetDirectFileSubscription();
   stopObserve?.();
@@ -515,53 +599,68 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="visible" class="gya-entry">
+  <div v-if="visible" class="gya-entry" @keydown.esc="closeMore">
     <button
       data-test="cloud-add-button"
       :disabled="!authReady || !cloudAddAccountId"
       title="添加链接或 BT，并快速选择最近使用的保存文件夹"
       @click="cloudAddOpen = true"
     >快捷云添</button>
-    <div class="gya-play-control" :title="playbackTitle">
-      <button
-        data-test="video-play-button"
-        :disabled="!authReady || selectionResolving || selectionFailed || !playableSelectedItem || playbackResolving"
-        @click="playSelectedVideo"
-      >{{ playbackResolving ? '获取播放地址中…' : `播放（${playbackModeLabel}）` }}</button>
-      <select
-        data-test="video-playback-mode"
-        :value="playbackMode"
-        :disabled="playbackResolving"
-        aria-label="默认视频播放器"
-        title="选择默认播放器；之后单击视频文件即可播放，也可使用左侧按钮"
-        @change="changePlaybackMode"
-      >
-        <option value="native">光鸭原生播放器</option>
-        <option value="potplayer">PotPlayer（最高可用画质）</option>
-      </select>
+    <button ref="moreButton" class="gya-more" :aria-expanded="moreOpen"
+      @keydown.down.prevent="openMoreWithKeyboard" @click="moreOpen = !moreOpen">更多 ▾</button>
+    <div ref="tools" class="gya-tools" :class="{ 'is-open': moreOpen }">
+      <button class="gya-rename" :disabled="!authReady || selectionResolving || selectionFailed || Boolean(resolving)"
+        :title="renameSelectedCount ? '批量修改选中项名称' : '批量修改当前目录的直接子项名称'"
+        @click="handleBatchRenameClick">批量重命名</button>
+      <div class="gya-play-control" :title="playbackTitle">
+        <button
+          data-test="video-play-button"
+          :disabled="!authReady || selectionResolving || selectionFailed || !playableSelectedItem || playbackResolving"
+          @click="playSelectedVideo"
+        >{{ playbackResolving ? '获取播放地址中…' : `播放（${playbackModeLabel}）` }}</button>
+        <select
+          data-test="video-playback-mode"
+          :value="playbackMode"
+          :disabled="playbackResolving"
+          :class="{ 'has-source': lastPlayback }"
+          :aria-label="lastPlayback ? '播放选项和备用画质' : '默认视频播放器'"
+          :title="lastPlayback ? '播放失败？可换画质、重新取址或用原生播放器打开' : '选择默认播放器，之后单击视频即可播放'"
+          @change="changePlaybackMode"
+        >
+          <optgroup label="默认播放器">
+            <option value="native">光鸭原生播放器</option>
+            <option value="potplayer">PotPlayer（最高可用画质）</option>
+          </optgroup>
+          <optgroup v-if="lastPlayback" :label="`刚才播放 · ${lastPlayback.file.fileName}`">
+            <option value="refresh">重新获取地址并播放</option>
+            <option value="copy">复制临时地址</option>
+            <option value="open-native">用原生播放器打开</option>
+          </optgroup>
+          <optgroup v-if="lastPlayback && lastPlayback.candidates.length > 1" label="换个画质">
+            <option v-for="(candidate, index) in lastPlayback.candidates" :key="candidate.resource.gcid"
+              :disabled="candidate.resource.gcid === lastPlayback.source.resource.gcid" :value="String(index)">
+              {{ playbackQualityLabel(candidate) }} · {{ candidate.resource.info?.videoCodec || candidate.kind.toUpperCase() }}
+            </option>
+          </optgroup>
+        </select>
+      </div>
+      <div v-show="moreOpen" class="gya-options">
+        <small>文件管理</small>
+        <button :disabled="!authReady" title="按规则扫描并移入回收站" @click="closeMore(); cleanerOpen = true">清理文件</button>
+        <button :disabled="!authReady || selectionResolving || selectionFailed || Boolean(resolving)"
+          title="预检查后将子目录内容移到目标目录" @click="handleFlattenClick">解散子目录</button>
+        <small>视频设置</small>
+        <button
+          class="gya-video-toggle"
+          :aria-pressed="videoThumbnailsEnabled"
+          title="视频缩略图默认关闭；开启后仅加载可见视频"
+          @click="toggleVideoThumbnails"
+        >视频缩略图：{{ videoThumbnailsEnabled ? '开' : '关' }}</button>
+      </div>
     </div>
-    <button :disabled="!authReady" title="按规则扫描并移入回收站" @click="cleanerOpen = true">清理文件</button>
-    <button
-      :disabled="!authReady || selectionResolving || Boolean(resolving)"
-      :title="selectionFailed ? '选择数量读取失败，点击重新读取' : '未勾选目录：解散当前目录的子目录内容；勾选目录：在面板中选择移入各选中目录或统一移入当前目录（后者包含直系文件并在安全判空后回收选中目录）'"
-      @click="handleFlattenClick"
-    >
-      {{ selectionResolving || resolving === 'flatten' ? '读取选择中…' : selectionFailed ? '解散子目录（重新读取选择）' : renameSelectedCount ? `解散子目录 (${flattenSelectedCount})` : '解散子目录（当前目录）' }}
-    </button>
-    <button
-      :disabled="!authReady || selectionResolving || Boolean(resolving)"
-      :title="selectionFailed ? '选择数量读取失败，点击重新读取' : renameSelectedCount ? '按规则批量修改选中文件和目录的名称' : '未选择时，批量修改当前目录的直接子项名称'"
-      @click="handleBatchRenameClick"
-    >
-      {{ selectionResolving || resolving === 'rename' ? '读取选择中…' : selectionFailed ? '批量重命名（重新读取选择）' : renameSelectedCount ? `批量重命名 (${renameSelectedCount})` : '批量重命名（当前目录）' }}
-    </button>
-    <button
-      class="gya-video-toggle"
-      :aria-pressed="videoThumbnailsEnabled"
-      title="视频缩略图默认关闭；开启后仅加载可见视频"
-      @click="toggleVideoThumbnails"
-    >视频缩略图：{{ videoThumbnailsEnabled ? '开' : '关' }}</button>
     <span v-if="!authReady" class="gya-auth">等待页面鉴权…</span>
+    <button v-else-if="selectionFailed" class="gya-retry" @click="retrySelectionSummary">重新读取选择</button>
+    <span v-else class="gya-scope" role="status">{{ selectionResolving || resolving ? '读取中…' : renameSelectedCount ? `已选 ${renameSelectedCount} 项 · ${flattenSelectedCount} 个目录` : '当前目录' }}</span>
     <Transition name="gya-notice">
       <div
         v-if="notice"
@@ -590,14 +689,41 @@ onBeforeUnmount(() => {
     :directory="directory"
     :account-id="cloudAddAccountId"
     @close="cloudAddOpen = false"
+    @finished="finishCloudAdd"
     @view-tasks="viewCloudAddTasks"
   />
   <CleanerPanel v-if="cleanerOpen && directory" :api="api" :directory="directory" @close="cleanerOpen = false" @completed="handleCompleted" />
   <FlattenPanel v-if="flattenOpen && directory" :api="api" :directories="flattenDirectories" :origin-directory-id="directory.id" :current-directory-mode="flattenCurrentMode" @close="flattenOpen = false" @completed="handleCompleted" />
-  <BatchRenamePanel v-if="batchRenameOpen && directory" :api="api" :items="batchRenameItems" :directory="directory" :current-directory-mode="batchRenameCurrentMode" @close="batchRenameOpen = false" @completed="handleCompleted" />
+  <BatchRenamePanel v-if="batchRenameOpen && directory" :api="api" :items="batchRenameItems" :initial-siblings="renameSiblings" :directory="directory" :current-directory-mode="batchRenameCurrentMode" @close="batchRenameOpen = false" @completed="handleCompleted" />
 </template>
 
 <style scoped>
+.gya-entry .gya-more{order:1}
+.gya-entry .gya-play-control select optgroup{font-size:14px;font-weight:600}
+.gya-entry .gya-play-control select.has-source{background:#fff7ed;color:#c2410c;border-color:#fdba74}
+.gya-entry .gya-play-control .has-source option{color:#334155;background:#fff}
+.gya-scope,.gya-retry{order:2;color:#64748b;font-size:12px}
+.gya-tools{display:contents}
+.gya-rename,.gya-options button{font:inherit;color:#334155;background:white;border:1px solid #cbd5e1;border-radius:6px;min-height:34px;padding:6px 10px;cursor:pointer}
+.gya-tools button:disabled{opacity:.5;cursor:not-allowed}
+.gya-options,.gya-tools.is-open{box-sizing:border-box;background:white;border:1px solid #e2e8f0;border-radius:10px;box-shadow:0 6px 22px #0f172a1a;padding:6px}
+.gya-options{position:absolute;top:calc(100% + 6px);right:0;width:184px;display:grid}
+.gya-options button{text-align:left;border:0}
+.gya-options small{padding:8px 10px 4px;color:#64748b}
+.gya-tools button:enabled:hover{background:#f1f5f9}
+@media(max-width:1100px){
+  .gya-entry.gya-entry{
+    position:fixed;right:12px;bottom:max(12px,env(safe-area-inset-bottom));z-index:1000;
+    max-width:calc(100vw - 24px);box-sizing:border-box;justify-content:flex-end;
+    background:white;padding:6px;border:1px solid #e2e8f0;border-radius:12px;
+    box-shadow:0 4px 18px #0f172a1a;
+  }
+  .gya-tools{display:none}
+  .gya-tools.is-open{display:grid;gap:4px;position:absolute;bottom:calc(100% + 6px);right:0;width:200px;max-height:calc(100dvh - 116px);overflow:auto}
+  .gya-options{position:static;width:auto;padding:0;border:0;box-shadow:none}
+  .gya-rename{text-align:left;border:0}
+  .gya-play-control button{flex:1}
+}
 .gya-entry{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;margin-left:8px;font:13px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;position:relative;z-index:20}.gya-entry>button{box-sizing:border-box;min-height:34px;border:1px solid #cbd5e1;background:#fff;color:#334155;border-radius:6px;padding:7px 10px;cursor:pointer;white-space:nowrap}.gya-entry>button:first-child{border-color:#fdba74;background:#fff7ed;color:#c2410c}.gya-entry :is(button,select):focus-visible{outline:3px solid #fb923c55;outline-offset:2px}.gya-entry>button:not(:disabled):hover{background:#f8fafc;border-color:#94a3b8}.gya-entry>button:disabled{opacity:.5;cursor:not-allowed}.gya-entry>.gya-video-toggle[aria-pressed="true"]{border-color:#22c55e;background:#f0fdf4;color:#15803d}.gya-auth{font-size:12px;color:#64748b}.gya-play-control{display:inline-flex;align-items:stretch}.gya-play-control button,.gya-play-control select{box-sizing:border-box;min-height:34px;border:1px solid #cbd5e1;background:#fff;color:#334155;cursor:pointer}.gya-play-control button{border-radius:7px 0 0 7px;padding:7px 10px;white-space:nowrap}.gya-play-control select{max-width:34px;border-left:0;border-radius:0 7px 7px 0;padding:0 4px;font-size:0}.gya-play-control select option{font-size:13px}.gya-play-control button:disabled,.gya-play-control select:disabled{opacity:.5;cursor:not-allowed}
 
 .gya-notice{

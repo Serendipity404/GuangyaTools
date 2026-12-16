@@ -44,7 +44,7 @@ function prefixInput(): HTMLInputElement {
 }
 
 async function executeCurrentPlan(): Promise<void> {
-  await click('开始重命名（', true);
+  await click('重命名 ', true);
   await click('开始重命名');
 }
 

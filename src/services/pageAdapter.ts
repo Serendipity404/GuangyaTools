@@ -136,7 +136,7 @@ export function currentDirectoryAsItem(directory: DirectoryRef): GuangyaItem {
   };
 }
 
-export async function resolveSelectedItems(api: GuangyaApiLike): Promise<GuangyaItem[]> {
+export async function resolveSelectedItems(api: Pick<GuangyaApiLike, 'listAllChildren'>): Promise<GuangyaItem[]> {
   const directory = getCurrentDirectory();
   if (!directory) return [];
   const selection = getPageSelectionSnapshot();

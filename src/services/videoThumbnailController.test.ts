@@ -72,6 +72,32 @@ describe('VideoThumbnailController lifecycle', () => {
     value.controller.dispose()
   })
 
+  it.each(['#/trash', '#/trash?sort=time', '#/trash/'])('suspends thumbnails on %s without changing preferences', hash => {
+    const originalUrl = window.location.href
+    history.replaceState(null, '', hash)
+    const value = fixture(true)
+    try {
+      expect(value.controller.enabled).toBe(true)
+      expect(value.apis).toHaveLength(0)
+      expect(value.order).toEqual([])
+      history.replaceState(null, '', '#/home/all')
+      value.emitLocation()
+      expect(value.order).toEqual(['install', 'start', 'refresh'])
+      history.replaceState(null, '', hash)
+      value.emitLocation()
+      expect(value.refresh.mock.calls[0]?.[0]?.aborted).toBe(true)
+      expect(value.enhancers[0]!.dispose).toHaveBeenCalledOnce()
+      expect(value.virtualizers[0]!.dispose).toHaveBeenCalledOnce()
+      expect(value.controller.enabled).toBe(true)
+      expect(value.refresh).toHaveBeenCalledOnce()
+      expect(value.apis).toHaveLength(1)
+    }
+    finally {
+      value.controller.dispose()
+      history.replaceState(null, '', originalUrl)
+    }
+  })
+
   it('skips refresh only for a snapshot matching the current route', () => {
     const matching = fixture(false, window.location.href)
     matching.controller.setEnabled(true)

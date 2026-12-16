@@ -18,7 +18,7 @@ const page = vi.hoisted(() => {
     directory: { id: 'current', name: '当前目录', path: [{ id: 'current', name: '当前目录' }] },
     listener: undefined as undefined | (() => void),
   };
-  return { state };
+  return { state, refresh: vi.fn(async (_options: { signal: AbortSignal }) => true) };
 });
 
 vi.mock('@/services/authCapture', () => ({
@@ -38,6 +38,7 @@ vi.mock('@/services/pageAdapter', () => ({
   getPageSelectionSnapshot: () => ({ mode: 'none', names: [] }),
   observePageState: (listener: () => void) => { page.state.listener = listener; return () => { page.state.listener = undefined; }; },
   requestNativeRefresh: () => true,
+  waitAndRequestNativeRefresh: page.refresh,
   resolveSelectedItems: async () => [],
   currentDirectoryAsItem: () => ({}),
 }));
@@ -52,9 +53,10 @@ import App from '@/App.vue';
 
 const CloudAddPanelStub = {
   name: 'CloudAddPanel',
-  emits: ['close', 'viewTasks'],
+  emits: ['close', 'viewTasks', 'finished'],
   template: `<div data-test="cloud-panel-stub">
-    <button data-test="close-success" @click="$emit('close')">完成并关闭</button>
+    <button data-test="close-success" @click="$emit('finished', [{ id: 'current' }])">完成并关闭</button>
+    <button data-test="elsewhere" @click="$emit('finished', [{ id: 'other', path: '资料' }])">其他目录</button>
     <button data-test="view-tasks" @click="$emit('viewTasks')">查看任务</button>
   </div>`,
 };
@@ -68,6 +70,7 @@ const global = {
 };
 
 beforeEach(() => {
+  page.refresh.mockClear();
   auth.state.context = auth.makeContext('account-a');
   auth.state.listener = undefined;
   page.state.directory = { id: 'current', name: '当前目录', path: [{ id: 'current', name: '当前目录' }] };
@@ -76,6 +79,26 @@ beforeEach(() => {
 });
 
 describe('App cloud add entry', () => {
+  it('opens more tools and restores focus on Escape', async () => {
+    const wrapper = mount(App, { global, attachTo: document.body });
+    const trigger = wrapper.get('.gya-more');
+    expect(wrapper.get('.gya-options').isVisible()).toBe(false);
+    await trigger.trigger('click');
+    expect(trigger.attributes('aria-expanded')).toBe('true');
+    const cleaner = wrapper.get('.gya-options button');
+    (cleaner.element as HTMLButtonElement).focus();
+    await cleaner.trigger('keydown', { key: 'Escape' });
+    expect(document.activeElement).toBe(trigger.element);
+    expect(wrapper.get('.gya-options').isVisible()).toBe(false);
+    await trigger.trigger('keydown', { key: 'ArrowDown' });
+    await flushPromises();
+    expect(wrapper.get('.gya-tools').element.contains(document.activeElement)).toBe(true);
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    await flushPromises();
+    expect(trigger.attributes('aria-expanded')).toBe('false');
+    wrapper.unmount();
+  });
+
   it('closes after success while staying in the current directory', async () => {
     const wrapper = mount(App, { global });
     const button = wrapper.get('[data-test="cloud-add-button"]');
@@ -89,6 +112,39 @@ describe('App cloud add entry', () => {
 
     expect(wrapper.find('[data-test="cloud-panel-stub"]').exists()).toBe(false);
     expect(location.hash).toBe(originalHash);
+    expect(page.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports other destinations without refreshing this directory', async () => {
+    const wrapper = mount(App, { global });
+    await wrapper.get('[data-test="cloud-add-button"]').trigger('click');
+    await wrapper.get('[data-test="elsewhere"]').trigger('click');
+    expect(wrapper.text()).toContain('资料');
+    expect(page.refresh).not.toHaveBeenCalled();
+  });
+
+  it.each(['directory', 'account', 'unmount'])('cancels a pending refresh on %s change', async (change) => {
+    page.refresh.mockImplementationOnce(({ signal }) => new Promise(resolve => {
+      signal.addEventListener('abort', () => resolve(false));
+    }));
+    const wrapper = mount(App, { global });
+    await wrapper.get('[data-test="cloud-add-button"]').trigger('click');
+    await wrapper.get('[data-test="close-success"]').trigger('click');
+    if (change === 'directory') {
+      page.state.directory = { ...page.state.directory, id: 'other' };
+      page.state.listener?.();
+    } else if (change === 'account') auth.state.listener?.(auth.makeContext('b'));
+    else wrapper.unmount();
+    expect(page.refresh.mock.calls[0][0].signal.aborted).toBe(true);
+  });
+
+  it('warns when native refresh is unavailable', async () => {
+    page.refresh.mockResolvedValueOnce(false);
+    const wrapper = mount(App, { global });
+    await wrapper.get('[data-test="cloud-add-button"]').trigger('click');
+    await wrapper.get('[data-test="close-success"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('手动刷新');
   });
 
   it('routes to the cloud transfer page only after explicit user action', async () => {
@@ -100,6 +156,7 @@ describe('App cloud add entry', () => {
     await wrapper.get('[data-test="view-tasks"]').trigger('click');
 
     expect(location.hash).toBe('#/transfer/cloud');
+    expect(page.refresh).not.toHaveBeenCalled();
     expect(wrapper.find('[data-test="cloud-panel-stub"]').exists()).toBe(false);
   });
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, type App } from 'vue'
+import { createApp, nextTick, type App } from 'vue'
 import VideoCoverGallery from './VideoCoverGallery.vue'
 import { VideoCoverDeadlineError, type VideoCoverLoader, type VideoCoverFrameListener } from '@/services/videoCoverLoader'
 import type { CoverFrame } from '@/types/guangya'
@@ -113,12 +113,15 @@ describe('VideoCoverGallery progressive visibility', () => {
 
     expect(document.querySelector('.gyvc__poster-strip')).toBeNull()
     expect(document.querySelectorAll('.gyvc__frame')).toHaveLength(1)
-    const background = document.querySelector<HTMLImageElement>('.gyvc__frame-background')
-    const foreground = document.querySelector<HTMLImageElement>('.gyvc__frame-foreground')
-    expect(background?.src).toBe(foreground?.src)
-    expect(background?.alt).toBe('')
-    expect(background?.getAttribute('aria-hidden')).toBe('true')
-    expect(foreground?.alt).toBe('视频缩略图 1')
+    const button = document.querySelector<HTMLButtonElement>('.gyvc__frame')!
+    expect(button.querySelectorAll('img')).toHaveLength(1)
+    const image = button.querySelector<HTMLImageElement>('.gyvc__frame-image')!
+    expect(image.alt).toBe('视频缩略图 1')
+    button.click()
+    await nextTick()
+    const preview = document.querySelector<HTMLImageElement>('[role="dialog"] img')!
+    expect(preview.src).toBe(image.src)
+    expect(preview.style.objectFit).toBe('contain')
     expect(document.querySelector('[role="status"]')?.textContent?.trim())
       .toBe('暂不支持该视频编码或封装格式')
   })
@@ -139,6 +142,10 @@ describe('VideoCoverGallery progressive visibility', () => {
     expect(document.querySelector('[role="status"]')?.textContent?.trim()).toBe('生成缩略图超过总时限')
     await new Promise(resolve => setTimeout(resolve, 250))
     expect(loader.load).toHaveBeenCalledTimes(1)
+    const retry = document.querySelector<HTMLButtonElement>('.gyvc__error button')!
+    retry.click()
+    retry.click()
+    expect(loader.load).toHaveBeenCalledTimes(2)
   })
 
   it('uses the real scroll body, starts only when visible, and aborts offscreen work', async () => {

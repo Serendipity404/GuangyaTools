@@ -47,6 +47,28 @@ function previewText(): string {
 beforeEach(() => { document.body.innerHTML = ''; });
 
 describe('BatchRenamePanel current-directory scope', () => {
+  it('paginates one snapshot and keeps edits and numbering across pages', async () => {
+    const batch = Array.from({ length: 51 }, (_, i) => ({ ...items[0], fileId: `${i}`, fileName: `doc${i}.txt` }));
+    const api = apiFor(batch);
+    const read = vi.spyOn(api, 'listAllChildren');
+    const wrapper = mount(BatchRenamePanel, { props: { api, items: batch, directory, currentDirectoryMode: true } });
+    await flushPromises();
+    expect(read).not.toHaveBeenCalled();
+    expect(document.querySelectorAll('.gya-preview-card tbody tr')).toHaveLength(50);
+    const editor = () => document.querySelector<HTMLTextAreaElement>('.gya-name-editor textarea')!;
+    editor().value = 'custom';
+    editor().dispatchEvent(new Event('input'));
+    const buttons = document.querySelectorAll<HTMLButtonElement>('.gya-rename-pages button');
+    buttons[1].click();
+    await flushPromises();
+    expect(document.querySelector('.gya-preview-card tbody td')?.textContent).toBe('51');
+    expect(previewText()).toContain('doc50.txt');
+    buttons[0].click();
+    await flushPromises();
+    expect(editor().value).toBe('custom');
+    wrapper.unmount();
+  });
+
   it('only expands sequence parameters when enabled and retains values across toggles', async () => {
     const wrapper = mount(BatchRenamePanel, { props: { api: apiFor(), items: [items[0]], directory }, attachTo: document.body });
     await flushPromises();
@@ -97,7 +119,7 @@ describe('BatchRenamePanel current-directory scope', () => {
     expect(scope?.textContent).toContain('已纳入 0 / 2 项');
     expect(document.body.querySelectorAll('.gya-preview-card tbody tr')).toHaveLength(0);
     const execute = [...document.body.querySelectorAll<HTMLButtonElement>('.gya-footer-actions button')]
-      .find((button) => button.textContent?.includes('开始重命名'));
+      .find((button) => button.textContent?.includes('重命名 '));
     expect(execute?.disabled).toBe(true);
 
     await setChecked(includeDirectories, true);

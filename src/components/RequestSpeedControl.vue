@@ -47,6 +47,8 @@ const statusText = computed(() => {
 
 <template>
   <section class="gya-speed-control" aria-label="请求速度设置">
+    <details class="gya-speed-options">
+      <summary>处理速度 · {{ modes.find(mode => mode.value === modelValue)?.label }}<span v-if="globalEnabled"> · 全局默认{{ modes.find(mode => mode.value === globalMode)?.label }}</span></summary>
     <div class="gya-speed-row">
       <label><b>处理速度</b>
         <select v-model="operationMode" :disabled="disabled">
@@ -65,6 +67,7 @@ const statusText = computed(() => {
       <small>全局默认只初始化新打开的面板，不覆盖本次选择。</small>
     </div>
     </details>
+    </details>
     <div v-if="statusText" class="gya-speed-status" role="status" :class="`state-${schedulerStatus.state}`">
       <span class="gya-speed-dot" aria-hidden="true"></span>{{ statusText }}
     </div>
@@ -72,6 +75,8 @@ const statusText = computed(() => {
 </template>
 
 <style scoped>
+.gya-speed-options>summary{cursor:pointer;font-size:13px;color:#475569}
+.gya-speed-options[open]>summary{margin-bottom:8px}
 .gya-speed-settings{font-size:12px;color:#64748b}.gya-speed-settings summary{cursor:pointer}.gya-speed-settings[open] summary{margin-bottom:10px}.gya-speed-settings .gya-speed-global{padding:10px 0 0;border-top:1px solid #e2e8f0}
 .gya-speed-control{display:grid;gap:8px;margin:10px 0 14px;padding:10px 0;border:0;border-radius:0;background:transparent;color:#334155}.gya-speed-row,.gya-speed-global{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.gya-speed-row label{display:flex;align-items:center;gap:8px}.gya-speed-control select{max-width:420px;border:1px solid #cbd5e1;border-radius:6px;padding:6px 8px;background:#fff}.gya-speed-control small{color:#64748b}.gya-speed-check{display:flex;align-items:center;gap:5px}.gya-speed-status{display:flex;align-items:center;gap:7px;font-size:12px;color:#475569}.gya-speed-dot{width:8px;height:8px;border-radius:50%;background:#94a3b8}.state-running .gya-speed-dot{background:#16a34a}.state-throttled .gya-speed-dot{background:#d97706}.state-backoff{color:#b45309}.state-backoff .gya-speed-dot{background:#dc2626}@media(max-width:620px){.gya-speed-row,.gya-speed-global{align-items:stretch;flex-direction:column}.gya-speed-row label{align-items:stretch;flex-direction:column}.gya-speed-control select{max-width:none;width:100%}}
 </style>

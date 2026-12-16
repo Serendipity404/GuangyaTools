@@ -5,6 +5,7 @@
         v-for="(frame, index) in displayFrames"
         :key="frame.seekTime"
         type="button"
+        :style="{ gridColumn: frame.slotIndex + 1, gridRow: 1 }"
         class="gyvc__frame"
         :aria-label="`查看第 ${frame.slotIndex + 1} 张视频缩略图`"
         @click.stop="activeIndex = index"
@@ -12,22 +13,19 @@
       >
         <img
           :src="frame.url"
-          alt=""
-          aria-hidden="true"
-          class="gyvc__frame-image gyvc__frame-background"
-        >
-        <img
-          :src="frame.url"
           :alt="`视频缩略图 ${frame.slotIndex + 1}`"
-          class="gyvc__frame-image gyvc__frame-foreground"
+          class="gyvc__frame-image"
         >
       </button>
-      <div v-if="status === 'error'" class="gyvc__frames-error" role="status">
-        {{ errorMessage }}
+      <div v-if="status === 'error'" class="gyvc__frames-error">
+        <span role="status">{{ errorMessage }}</span>
+        <button type="button" @click.stop="retry" @dblclick.stop>重试缺失画面</button>
       </div>
     </div>
-    <div v-else-if="status === 'error'" class="gyvc__error" role="status">
-      {{ errorMessage }}
+    <div v-else-if="status === 'error'" class="gyvc__error">
+      <span role="status">{{ errorMessage }}</span>
+      <button type="button" @click.stop="retry" @dblclick.stop>重试</button>
+      <button type="button" @click.stop="navigateToNativePlayer(file.fileId)" @dblclick.stop>原生播放</button>
     </div>
     <div v-else class="gyvc__skeleton" aria-label="正在生成视频缩略图" />
 
@@ -75,7 +73,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { cycleFrameIndex } from '@/components/videoCoverGalleryNavigation'
-import type { VideoCoverLoader } from '@/services/videoCoverLoader'
+import { coverFailure, type VideoCoverLoader } from '@/services/videoCoverLoader'
+import { navigateToNativePlayer } from '@/services/videoPlayback'
 import type { CoverFrame, VideoFileRecord } from '@/types/guangya'
 
 interface DisplayFrame extends CoverFrame {
@@ -173,6 +172,7 @@ function onLightboxKeydown(event: KeyboardEvent): void {
 function presentFrame(frame: CoverFrame, slotIndex: number): void {
   const next = [...displayFrames.value]
   const existingIndex = next.findIndex(candidate => candidate.slotIndex === slotIndex)
+  if (existingIndex >= 0 && next[existingIndex]?.seekTime === frame.seekTime) return
   const displayFrame: DisplayFrame = {
     ...frame,
     slotIndex,
@@ -210,7 +210,7 @@ function intersectsScrollTarget(margin = 160): boolean {
 }
 
 function cancelIncompleteLoad(): void {
-  if (status.value === 'ready')
+  if (status.value === 'ready' || status.value === 'error')
     return
   controller?.abort()
   controller = undefined
@@ -218,30 +218,40 @@ function cancelIncompleteLoad(): void {
   status.value = 'idle'
 }
 
-async function load(): Promise<void> {
+function retry(): void {
+  if (status.value !== 'error' || controller) return
+  started = false
+  void load(true)
+}
+
+async function load(retrying = false): Promise<void> {
   if (started || !visible || !intersectsScrollTarget())
     return
   started = true
   const currentController = new AbortController()
   controller = currentController
   status.value = 'loading'
+  let expected = 0
   try {
     const frames = await props.loader.load(
       props.file,
       currentController.signal,
-      (frame, index) => {
+      (frame, index, total) => {
+        expected = total
         if (!currentController.signal.aborted)
           presentFrame(frame, index)
       },
       () => strictlyVisible ? 'visible' : 'preload',
+      retrying ? { frames: displayFrames.value } : undefined,
     )
     if (currentController.signal.aborted)
       return
-    frames.forEach((frame, index) => {
-      if (!displayFrames.value.some(candidate => candidate.slotIndex === index))
-        presentFrame(frame, index)
-    })
-    status.value = 'ready'
+    // The returned array can be sparse in time. Prefer the slots supplied by the loader.
+    if (!expected) frames.forEach((frame, index) => presentFrame(frame, index))
+    if (displayFrames.value.length < expected) {
+      errorMessage.value = `已生成 ${displayFrames.value.length}/${expected} 张`
+      status.value = 'error'
+    } else status.value = 'ready'
   }
   catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
@@ -254,7 +264,8 @@ async function load(): Promise<void> {
       }
       return
     }
-    errorMessage.value = error instanceof Error ? error.message : '生成缩略图失败'
+    if (currentController.signal.aborted || controller !== currentController) return
+    errorMessage.value = coverFailure(error).message
     status.value = 'error'
   }
   finally {

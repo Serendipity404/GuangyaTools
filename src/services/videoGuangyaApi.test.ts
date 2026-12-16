@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { NetworkBridge } from '@/bridge/networkBridge'
 import type { JsonResponse, RequestBody, VideoResource } from '@/types/guangya'
 import {
   VideoGuangyaApi,
+  VideoGuangyaApiError,
+  orderPotPlayerResources,
   isChromeCompatibleResource,
   isHlsResource,
   normalizeResource,
@@ -347,11 +349,24 @@ describe('resource selection', () => {
     const requests: Array<{ path: string, body: RequestBody }> = []
     const api = new VideoGuangyaApi(fakeBridge(requests, [{
       gcid: 'resource-incompatible',
-      info: { video_codec: 'wmv3', audio_codec: 'wmapro', video_type: 'asf' },
+      info: { video_codec: 'theora', audio_codec: 'vorbis', video_type: 'ogg' },
     }]))
 
     await expect(api.getPlaybackSource({ fileId: 'file-fixture', fileName: 'fixture.ts' }))
       .rejects.toThrow('暂不支持该视频编码或封装格式')
+  })
+
+  it('keeps original first, deduplicates gcids and signs only one backup on URL failure', async () => {
+    expect(orderPotPlayerResources([{ gcid: 'b', height: 720 }, { gcid: 'a', isOrigin: true }, { gcid: 'b' }, { gcid: 'c', height: 1080 }]).map(r => r.gcid)).toEqual(['a', 'c', 'b'])
+    const api = new VideoGuangyaApi(fakeBridge([], [{ gcid: 'a' }, { gcid: 'b' }]))
+    const sign = vi.spyOn(api, 'getPlaybackSourceForCandidate').mockRejectedValueOnce(new VideoGuangyaApiError('URL', 'expired'))
+    const file = { fileId: 'file-fixture', fileName: 'test.mkv' }
+    expect((await api.getBestPlaybackSource(file)).resource.gcid).toBe('b')
+    expect(sign).toHaveBeenCalledTimes(2)
+    expect(sign.mock.calls[1][3]).toBe(true)
+    sign.mockRejectedValueOnce(new VideoGuangyaApiError('AUTH', 'expired'))
+    await expect(api.getBestPlaybackSource(file)).rejects.toMatchObject({ code: 'AUTH' })
+    expect(sign).toHaveBeenCalledTimes(3)
   })
 
   it('signs the highest rendition when the detail offers only transcodes', async () => {
@@ -376,8 +391,51 @@ describe('resource selection', () => {
       { path: '/userres/v1/file/get_file_detail', body: { fileId: 'file-fixture' } },
       { path: '/userres/v1/file/get_vod_download_url', body: { fileId: 'file-fixture', gcid: 'file-content' } },
     ])
-    await expect(api.getPlaybackCandidates(file)).rejects.toThrow('暂不支持该视频编码或封装格式')
+    expect((await api.getPlaybackCandidates(file)).map(c => c.resource.gcid)).toEqual(['file-content'])
     expect(requests).toHaveLength(2)
+  })
+
+  it('routes the sole H.264 AVI rendition without an origin flag to indexed extraction', async () => {
+    const api = new VideoGuangyaApi(fakeBridge([], [{ gcid: 'avi', height: 720, info: { video_codec: 'h264', container: 'avi', mime_type: 'video/x-msvideo', duration: 100 } }]))
+    const source = await api.getPlaybackSource({ fileId: 'fixture', fileName: 'sample.avi' })
+    expect(source).toMatchObject({ extraction: 'avi', duration: 100, resource: { gcid: 'avi' } })
+  })
+
+  it('signs the detail original for an MP4 without rendition metadata or duration', async () => {
+    const requests: Array<{ path: string, body: RequestBody }> = []
+    const api = new VideoGuangyaApi(fakeBridge(requests, []))
+    const source = await api.getPlaybackSource({ fileId: 'fixture', fileName: 'test.001 示例【4K】.MP4', gcid: 'stale' })
+    expect(source.kind).toBe('mp4')
+    expect(source.duration).toBeUndefined()
+    expect(requests[1].body).toEqual({ fileId: 'fixture', gcid: 'file-content' })
+  })
+
+  it.each([
+    ['sample.mp4', [{ gcid: 'unknown' }]],
+    ['sample.mp4', [{ gcid: 'origin', isOrigin: true, info: { video_codec: 'wmv3' } }]],
+    ['sample.mp4', [{ gcid: 'origin', isOrigin: true, info: { container: 'asf' } }]],
+    ['sample.avi', [{ gcid: 'unknown' }]],
+    ['sample.mp4', [{}]],
+  ] as const)('does not probe untrusted or incompatible %s resources', async (fileName, resources) => {
+    const requests: Array<{ path: string, body: RequestBody }> = []
+    const api = new VideoGuangyaApi(fakeBridge(requests, resources))
+    await expect(api.getPlaybackSource({ fileId: 'fixture', fileName, gcid: 'unknown' })).rejects.toMatchObject({ code: 'NO_RESOURCE' })
+    expect(requests).toHaveLength(1)
+  })
+
+  it.each([
+    ['fixture.ts', 'asf', 'asf'], ['sample.avi', 'mp4', undefined], ['sample.mkv', 'video/quicktime', undefined], ['sample.mp4', 'avi', 'avi'],
+  ])('uses the resolved %s rendition with %s metadata', async (fileName, container, expected) => {
+    const api = new VideoGuangyaApi(fakeBridge([], [{ gcid: 'test', info: { video_codec: 'h264', container } }]))
+    const source = await api.getPlaybackSource({ fileId: 'fixture', fileName })
+    expect(source.extraction).toBe(expected)
+  })
+
+  it('prefers compatible transcodes over an unclassified MP4 original', async () => {
+    const api = new VideoGuangyaApi(fakeBridge([], [{ gcid: 'original', isOrigin: true },
+      { gcid: 'transcode', info: { video_codec: 'h264', container: 'mp4' } }]))
+    const candidates = await api.getPlaybackCandidates({ fileId: 'fixture', fileName: 'sample.mp4' })
+    expect(candidates.map(c => c.resource.gcid)).toEqual(['transcode'])
   })
 
   it('does not sign a guessed gcid when both the resource list and detail file gcid are missing', async () => {
@@ -389,9 +447,14 @@ describe('resource selection', () => {
     expect(requests).toHaveLength(1)
   })
 
-  it('reports unsupported format for WMV files with no resources or only an original ASF resource', async () => {
+  it.each([['avi', 'avi'], ['wmv', 'asf'], ['asf', 'asf'], ['flv', 'flv'], ['rm', 'rm'], ['rmvb', 'rm']])('uses a trusted original for %s when there is no transcode', async (extension, extraction) => {
+    const api = new VideoGuangyaApi(fakeBridge([], []))
+    expect((await api.getPlaybackSource({ fileId: 'legacy', fileName: `sample.${extension}` })).extraction).toBe(extraction)
+  })
+
+  it('rejects absent WMV resources and signs a valid ASF rendition', async () => {
     const noResourceRequests: Array<{ path: string, body: RequestBody }> = []
-    const noResourceApi = new VideoGuangyaApi(fakeBridge(noResourceRequests, []))
+    const noResourceApi = new VideoGuangyaApi(fakeBridge(noResourceRequests, [], { fileInfoGcid: null }))
     await expect(noResourceApi.getPlaybackSource({ fileId: 'file-wmv-empty', fileName: 'legacy.WMV', ext: 'video' }))
       .rejects.toThrow('暂不支持该视频编码或封装格式')
 
@@ -401,10 +464,10 @@ describe('resource selection', () => {
       info: { videoCodec: 'wmv3', audioCodec: 'wmapro', videoType: 'asf', mimeType: 'video/x-ms-asf' },
     }]))
     await expect(originalApi.getPlaybackSource({ fileId: 'file-wmv-origin', fileName: 'legacy.wmv' }))
-      .rejects.toThrow('暂不支持该视频编码或封装格式')
+      .resolves.toMatchObject({ extraction: 'asf' })
 
     expect(noResourceRequests).toHaveLength(1)
-    expect(originalRequests).toHaveLength(1)
+    expect(originalRequests).toHaveLength(2)
   })
 
   it('signs the original resource even when Chromium thumbnail playback rejects its format', async () => {

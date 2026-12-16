@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import '../styles/dialog.css';
+import { useProgressDisplay } from '../composables/useProgressDisplay';
+import ToolDrawer from './ToolDrawer.vue';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import FolderPicker from './FolderPicker.vue';
-import type { DirectoryRef, ProgressInfo } from '../types';
+import type { DirectoryRef } from '../types';
 import {
   buildCloudAddTree,
   collectCloudTreeFileIndexes,
+  normalizeCloudLinkInput,
   resolveCloudLinks,
   resolveCloudTorrentResource,
   submitCloudTasks,
@@ -31,6 +33,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   close: [];
+  finished: [destinations: Array<{ id: string; path: string }>];
   viewTasks: [];
 }>();
 
@@ -59,7 +62,7 @@ const trees = ref<TreeState[]>([]);
 const parseFailures = ref<Array<{ url: string; error: string }>>([]);
 const submitSummary = ref<CloudTaskSubmitSummary | null>(null);
 const operation = ref<OperationKind>('idle');
-const progress = ref<ProgressInfo | null>(null);
+const progress = useProgressDisplay();
 const errorMessage = ref('');
 const storageMessage = ref('');
 const pickerOpen = ref(false);
@@ -87,10 +90,11 @@ const canSubmit = computed(() => {
   if (source.value === 'link') return Boolean(linkInput.value.trim());
   return resources.value.length > 0 && hasValidTreeSelection.value;
 });
+const linkCount = computed(() => normalizeCloudLinkInput(linkInput.value).length);
 const primaryLabel = computed(() => {
   if (operation.value === 'resolving') return source.value === 'link' ? '正在解析链接…' : '正在解析 BT…';
   if (operation.value === 'submitting') return '正在添加…';
-  return '立即添加';
+  return source.value === 'link' && linkCount.value ? `添加 ${linkCount.value} 条链接` : '立即添加';
 });
 
 function displayFolderPath(folder: CloudAddFolder): string {
@@ -201,6 +205,21 @@ function normalizePastedLinks(text: string): string {
     .map((line) => line.trim())
     .filter(Boolean)
     .join('\n');
+}
+
+function selectAllLinks(): void {
+  const field = linkInputElement.value;
+  if (!field || field.disabled || !field.value) return;
+  field.focus({ preventScroll: true });
+  field.select();
+}
+
+function onLinkKeydown(event: KeyboardEvent): void {
+  if (event.isComposing || event.altKey || event.shiftKey || !(event.ctrlKey || event.metaKey)
+    || event.key.toLowerCase() !== 'a') return;
+  event.stopPropagation();
+  event.preventDefault();
+  selectAllLinks();
 }
 
 function onLinkPaste(event: ClipboardEvent): void {
@@ -383,6 +402,13 @@ function buildRequests(): CloudTaskRequest[] {
   });
 }
 
+const acceptedFolders = new Map<string, string>();
+function finish(): void {
+  if (!busy.value && alreadyAccepted.value) {
+    emit('finished', Array.from(acceptedFolders, ([id, path]) => ({ id, path })));
+  }
+}
+
 async function submitResolvedResources(): Promise<void> {
   errorMessage.value = '';
   submitSummary.value = null;
@@ -391,6 +417,7 @@ async function submitResolvedResources(): Promise<void> {
     pickerOpen.value = true;
     return;
   }
+  const destination = selectedFolder.value;
   let requests: CloudTaskRequest[];
   try { requests = buildRequests(); }
   catch (error) { errorMessage.value = readableError(error); return; }
@@ -406,7 +433,8 @@ async function submitResolvedResources(): Promise<void> {
     });
     submitSummary.value = summary;
     if (summary.succeeded.length > 0) {
-      const update = recordRecentCloudAddFolder(props.accountId, { ...selectedFolder.value, usedAt: Date.now() });
+      acceptedFolders.set(destination.id, displayFolderPath(destination));
+      const update = recordRecentCloudAddFolder(props.accountId, { ...destination, usedAt: Date.now() });
       refreshPreferences(update.preferences, update.persisted);
     }
     if (summary.status === 'unknown') errorMessage.value = '任务结果未知，请到云添加任务页确认，历史记录未更新';
@@ -441,154 +469,140 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="gya-cloud-mask gya-dialog-theme" @keydown.esc.prevent.stop="!busy && close()" @mousedown.self="!busy && close()">
-    <section class="gya-cloud-panel" data-test="cloud-add-panel" role="dialog" aria-modal="true" aria-label="快捷云添">
-      <header class="gya-cloud-header">
-        <div class="gya-title-wrap">
-          <span class="gya-title-icon" aria-hidden="true">＋</span>
-          <div>
-            <h2>快捷云添</h2>
-            <p>选择资源与保存位置，其余步骤自动完成</p>
-          </div>
-        </div>
-        <button class="gya-close" :disabled="busy" aria-label="关闭快捷云添" @click="close">×</button>
-      </header>
+  <ToolDrawer title="快捷云添" :context="alreadyAccepted ? '任务已提交' : source === 'link' ? `${linkCount} 条链接` : 'BT 种子'" panel-class="gya-cloud-panel" test-id="cloud-add-panel" :busy="busy" @close="close">
+    <div class="gya-source-toolbar">
+    <div class="gya-tabs" role="tablist" aria-label="云添加来源">
+      <button role="tab" :aria-selected="source === 'link'" :class="{ active: source === 'link' }" :disabled="operation === 'submitting' || operation === 'validating'" @click="switchSource('link')">
+        添加链接
+      </button>
+      <button role="tab" :aria-selected="source === 'bt'" :class="{ active: source === 'bt' }" :disabled="operation === 'submitting' || operation === 'validating'" @click="switchSource('bt')">
+        添加 BT
+      </button>
+    </div>
+    <button v-if="source === 'link'" type="button" data-test="select-all-links" class="gya-select-links"
+      :disabled="busy || !linkInput" @click="selectAllLinks">全选</button>
+    </div>
 
-      <div class="gya-cloud-body">
-        <div class="gya-tabs" role="tablist" aria-label="云添加来源">
-          <button role="tab" :aria-selected="source === 'link'" :class="{ active: source === 'link' }" :disabled="operation === 'submitting' || operation === 'validating'" @click="switchSource('link')">
-            添加链接
-          </button>
-          <button role="tab" :aria-selected="source === 'bt'" :class="{ active: source === 'bt' }" :disabled="operation === 'submitting' || operation === 'validating'" @click="switchSource('bt')">
-            添加 BT
-          </button>
-        </div>
+    <section class="gya-card gya-source-card">
+      <label v-if="source === 'link'" class="gya-input-label">
+        <span class="gya-sr-only">下载链接（每行一个）</span>
+        <textarea ref="linkInputElement" v-model="linkInput" data-test="cloud-link-input" :disabled="busy" rows="4" placeholder="每行粘贴一个下载链接，连续粘贴会自动换行" @keydown="onLinkKeydown" @input="resetResolved" @paste="onLinkPaste" />
+      </label>
 
-        <section class="gya-card gya-source-card">
-          <div class="gya-card-heading">
-            <div><span class="gya-step">1</span><strong>{{ source === 'link' ? '粘贴下载链接' : '选择 BT 种子' }}</strong></div>
-            <small>{{ source === 'link' ? '连续粘贴自动换行，也支持一次粘贴多条' : '选择后自动解析文件列表' }}</small>
-          </div>
-
-          <label v-if="source === 'link'" class="gya-input-label">
-            <span class="gya-sr-only">下载链接（每行一个）</span>
-            <textarea ref="linkInputElement" v-model="linkInput" data-test="cloud-link-input" :disabled="busy" rows="4" placeholder="粘贴下载链接，每行一个；连续粘贴会自动换行&#10;例如：https://example.com/file.zip" @input="resetResolved" @paste="onLinkPaste" />
-          </label>
-
-          <div v-else class="gya-bt-input">
-            <label class="gya-file-drop" :class="{ selected: torrentFile }">
-              <input ref="torrentInputElement" class="gya-file-input" data-test="torrent-input" :disabled="operation === 'submitting' || operation === 'validating'" type="file" accept=".torrent,application/x-bittorrent" @change="onTorrentChange">
-              <span class="gya-file-icon" aria-hidden="true">{{ torrentFile ? '✓' : '↑' }}</span>
-              <span class="gya-file-copy">
-                <strong>{{ torrentFile?.name || '点击选择 .torrent 文件' }}</strong>
-                <small>{{ torrentFile ? (operation === 'resolving' ? '正在自动解析，请稍候…' : '可重新选择其他种子') : '选择后会自动解析，无需额外操作' }}</small>
-              </span>
-              <span class="gya-file-action">{{ torrentFile ? '重新选择' : '选择文件' }}</span>
-            </label>
-            <button v-if="torrentFile && !resources.length && errorMessage && operation === 'idle'" class="gya-retry" data-test="retry-torrent" @click="retryTorrentResolve">重新解析此种子</button>
-          </div>
-        </section>
-
-        <section class="gya-card gya-target-section">
-          <div class="gya-card-heading">
-            <div><span class="gya-step">2</span><strong>选择保存位置</strong></div>
-            <small>可使用最近目录或新建文件夹</small>
-          </div>
-          <button class="gya-target-button" :title="selectedFolderPath" :disabled="busy" data-test="open-folder-picker" @click="pickerOpen = true">
-            <span class="gya-target-icon" aria-hidden="true">📁</span>
-            <span class="gya-target-copy" :class="{ 'is-empty': !selectedFolder }"><small>保存到</small><strong>{{ selectedFolderPath }}</strong></span>
-            <span class="gya-target-change">{{ selectedFolder ? '更改 ›' : '选择文件夹 ›' }}</span>
-          </button>
-          <label class="gya-toggle">
-            <input v-model="preferCurrentFolder" :disabled="busy" type="checkbox" @change="togglePreferCurrent">
-            <span>默认保存到当前所在文件夹</span>
-          </label>
-          <div v-if="preferences.recentFolders.length" class="gya-recent">
-            <span>最近使用</span>
-            <button
-              v-for="folder in preferences.recentFolders"
-              :key="folder.id"
-              :disabled="busy"
-              :class="{ selected: selectedFolder?.id === folder.id }"
-              :title="displayFolderPath(folder)"
-              @click="chooseRecent(folder)"
-            >{{ folder.name }}</button>
-          </div>
-        </section>
-
-        <section v-if="resources.length || parseFailures.length" class="gya-card gya-results-card">
-          <div class="gya-card-heading">
-            <div><span class="gya-step done">✓</span><strong>{{ source === 'bt' ? '选择要添加的文件' : '资源解析结果' }}</strong></div>
-            <small>{{ resources.length }} 项可添加</small>
-          </div>
-          <article v-for="(resource, resourceIndex) in resources" :key="`${resource.url}-${resourceIndex}`" class="gya-resource">
-            <div class="gya-resource-head">
-              <span class="gya-resource-icon">{{ resource.kind === 'bt' ? '🧲' : '🔗' }}</span>
-              <div><strong>{{ resource.info.fileName || resource.sourceUrl }}</strong><small>{{ formatSize(resource.info.fileSize) }}</small></div>
-            </div>
-            <div v-if="treeRows(resourceIndex).length" class="gya-tree">
-              <label
-                v-for="row in treeRows(resourceIndex)"
-                :key="row.key"
-                class="gya-tree-row"
-                :style="{ paddingLeft: `${12 + row.depth * 20}px` }"
-              >
-                <input
-                  type="checkbox"
-                  :disabled="busy || row.indexes.length === 0"
-                  :checked="rowChecked(resourceIndex, row)"
-                  :indeterminate="rowIndeterminate(resourceIndex, row)"
-                  @change="toggleTreeRow(resourceIndex, row)"
-                >
-                <span aria-hidden="true">{{ row.isDirectory ? '📁' : '📄' }}</span>
-                <span class="gya-tree-name">{{ row.name }}</span>
-                <small v-if="!row.isDirectory">{{ formatSize(row.fileSize) }}</small>
-              </label>
-            </div>
-          </article>
-          <details v-if="parseFailures.length" class="gya-failures" open>
-            <summary>{{ parseFailures.length }} 条链接解析失败</summary>
-            <ul><li v-for="failure in parseFailures" :key="failure.url"><strong>{{ failure.url }}</strong><span>{{ failure.error }}</span></li></ul>
-          </details>
-        </section>
-
-        <div v-if="progress && busy" class="gya-progress" role="status" aria-live="polite">
-          <span class="gya-spinner" aria-hidden="true"></span>{{ progress.message }}
-        </div>
-        <div v-if="storageMessage" class="gya-notice gya-warning" role="status">{{ storageMessage }}</div>
-        <div v-if="errorMessage" class="gya-notice gya-error" role="alert">{{ errorMessage }}</div>
-        <div v-if="submitSummary" class="gya-notice gya-summary" role="status">
-          <span>已接受 {{ submitSummary.succeeded.length }} 项，失败 {{ submitSummary.failed.length }} 项，未提交 {{ submitSummary.unsubmitted.length }} 项<span v-if="parseFailures.length">，另有 {{ parseFailures.length }} 条链接解析失败</span>。</span>
-        </div>
+      <div v-else class="gya-bt-input">
+        <label class="gya-file-drop" :class="{ selected: torrentFile }">
+          <input ref="torrentInputElement" class="gya-file-input" data-test="torrent-input" :disabled="operation === 'submitting' || operation === 'validating'" type="file" accept=".torrent,application/x-bittorrent" @change="onTorrentChange">
+          <span class="gya-file-icon" aria-hidden="true">{{ torrentFile ? '✓' : '↑' }}</span>
+          <span class="gya-file-copy">
+            <strong>{{ torrentFile?.name || '点击选择 .torrent 文件' }}</strong>
+            <small>{{ torrentFile ? (operation === 'resolving' ? '正在自动解析，请稍候…' : '可重新选择其他种子') : '选择后会自动解析，无需额外操作' }}</small>
+          </span>
+          <span class="gya-file-action">{{ torrentFile ? '重新选择' : '选择文件' }}</span>
+        </label>
+        <button v-if="torrentFile && !resources.length && errorMessage && operation === 'idle'" class="gya-retry" data-test="retry-torrent" @click="retryTorrentResolve">重新解析此种子</button>
       </div>
-
-      <footer class="gya-cloud-footer">
-        <div class="gya-footer-hint">
-          <strong>{{ alreadyAccepted ? '任务已提交' : source === 'link' ? '点击后将自动解析并添加' : resources.length ? '确认文件选择后即可添加' : '选择 BT 后将自动解析' }}</strong>
-          <small v-if="selectedFolder" :title="selectedFolderPath">目标：{{ selectedFolderPath }}</small>
-        </div>
-        <div class="gya-footer-actions">
-          <button v-if="!alreadyAccepted" class="gya-secondary" :disabled="busy" @click="close">取消</button>
-          <button v-if="alreadyAccepted" class="gya-secondary" data-test="cloud-continue" :disabled="busy" @click="continueAdding">继续添加</button>
-          <button v-if="submitSummary?.succeeded.length" class="gya-secondary" data-test="cloud-view-tasks" @click="emit('viewTasks')">查看云添加任务</button>
-          <button v-if="alreadyAccepted" class="gya-primary" data-test="cloud-close-success" @click="close">完成并关闭</button>
-          <button v-else class="gya-primary" data-test="submit-cloud" :disabled="!canSubmit" @click="submit">{{ primaryLabel }}</button>
-        </div>
-      </footer>
     </section>
 
+    <section class="gya-card gya-target-section">
+      <button class="gya-target-button" :title="selectedFolderPath" :disabled="busy" data-test="open-folder-picker" @click="pickerOpen = true">
+        <span class="gya-target-icon" aria-hidden="true">📁</span>
+        <span class="gya-target-copy" :class="{ 'is-empty': !selectedFolder }"><small>保存到</small><strong>{{ selectedFolderPath }}</strong></span>
+        <span class="gya-target-change">{{ selectedFolder ? '更改 ›' : '选择文件夹 ›' }}</span>
+      </button>
+      <label class="gya-toggle">
+        <input v-model="preferCurrentFolder" :disabled="busy" type="checkbox" @change="togglePreferCurrent">
+        <span>默认保存到当前目录</span>
+      </label>
+      <div v-if="preferences.recentFolders.length" class="gya-recent">
+        <span>最近使用</span>
+        <button
+          v-for="folder in preferences.recentFolders"
+          :key="folder.id"
+          :disabled="busy"
+          :class="{ selected: selectedFolder?.id === folder.id }"
+          :title="displayFolderPath(folder)"
+          @click="chooseRecent(folder)"
+        >{{ folder.name }}</button>
+      </div>
+    </section>
+
+    <section v-if="resources.length || parseFailures.length" class="gya-card gya-results-card">
+      <div class="gya-card-heading">
+        <div><span class="gya-step done">✓</span><strong>{{ source === 'bt' ? '选择要添加的文件' : '资源解析结果' }}</strong></div>
+        <small>{{ resources.length }} 项可添加</small>
+      </div>
+      <article v-for="(resource, resourceIndex) in resources" :key="`${resource.url}-${resourceIndex}`" class="gya-resource">
+        <div class="gya-resource-head">
+          <span class="gya-resource-icon">{{ resource.kind === 'bt' ? '🧲' : '🔗' }}</span>
+          <div><strong>{{ resource.info.fileName || resource.sourceUrl }}</strong><small>{{ formatSize(resource.info.fileSize) }}</small></div>
+        </div>
+        <div v-if="treeRows(resourceIndex).length" class="gya-tree">
+          <label
+            v-for="row in treeRows(resourceIndex)"
+            :key="row.key"
+            class="gya-tree-row"
+            :style="{ paddingLeft: `${12 + row.depth * 20}px` }"
+          >
+            <input
+              type="checkbox"
+              :disabled="busy || row.indexes.length === 0"
+              :checked="rowChecked(resourceIndex, row)"
+              :indeterminate="rowIndeterminate(resourceIndex, row)"
+              @change="toggleTreeRow(resourceIndex, row)"
+            >
+            <span aria-hidden="true">{{ row.isDirectory ? '📁' : '📄' }}</span>
+            <span class="gya-tree-name">{{ row.name }}</span>
+            <small v-if="!row.isDirectory">{{ formatSize(row.fileSize) }}</small>
+          </label>
+        </div>
+      </article>
+      <details v-if="parseFailures.length" class="gya-failures" open>
+        <summary>{{ parseFailures.length }} 条链接解析失败</summary>
+        <ul><li v-for="failure in parseFailures" :key="failure.url"><strong>{{ failure.url }}</strong><span>{{ failure.error }}</span></li></ul>
+      </details>
+    </section>
+
+    <div v-if="progress && busy" class="gya-progress" role="status" aria-live="polite">
+      <span class="gya-spinner" aria-hidden="true"></span>{{ progress.message }}
+    </div>
+    <div v-if="storageMessage" class="gya-notice gya-warning" role="status">{{ storageMessage }}</div>
+    <div v-if="errorMessage" class="gya-notice gya-error" role="alert">{{ errorMessage }}</div>
+    <div v-if="submitSummary" class="gya-notice gya-summary" role="status">
+      <span>已接受 {{ submitSummary.succeeded.length }} 项，失败 {{ submitSummary.failed.length }} 项，未提交 {{ submitSummary.unsubmitted.length }} 项<span v-if="parseFailures.length">，另有 {{ parseFailures.length }} 条链接解析失败</span>。</span>
+    </div>
+    <template #footer>
+      <div class="gya-footer-hint">
+        <strong>{{ alreadyAccepted ? `已提交 ${submitSummary?.succeeded.length} 项` : !selectedFolder ? '请选择保存位置' : source === 'link' ? (linkCount ? '准备添加' : '请粘贴链接') : resources.length ? '请核对文件' : '请选择种子文件' }}</strong>
+        <small v-if="selectedFolder" :title="selectedFolderPath">目标：{{ selectedFolderPath }}</small>
+      </div>
+      <div class="gya-footer-actions">
+        <button v-if="!alreadyAccepted" class="gya-secondary" :disabled="busy" @click="close">取消</button>
+        <button v-if="alreadyAccepted" class="gya-secondary" data-test="cloud-continue" :disabled="busy" @click="continueAdding">继续添加</button>
+        <button v-if="submitSummary?.succeeded.length" class="gya-secondary" data-test="cloud-view-tasks" @click="emit('viewTasks')">查看云添加任务</button>
+        <button v-if="alreadyAccepted" class="gya-primary" data-test="cloud-close-success" @click="finish">完成并关闭</button>
+        <button v-else class="gya-primary" data-test="submit-cloud" :disabled="!canSubmit" @click="submit">{{ primaryLabel }}</button>
+      </div>
+    </template>
+  </ToolDrawer>
+
+  <Teleport to="body" v-if="pickerOpen">
     <FolderPicker
-      v-if="pickerOpen"
       :api="api"
       :initial-folder="selectedFolder"
       @close="pickerOpen = false"
       @select="chooseFolder"
     />
-  </div>
+  </Teleport>
 </template>
 
 <style scoped>
-.gya-cloud-panel .gya-tabs{display:flex;width:fit-content;padding:3px;background:#f1f5f9;border-radius:8px}.gya-cloud-panel .gya-tabs button{padding:7px 22px;border-radius:5px}.gya-cloud-panel .gya-target-button{grid-template-columns:minmax(0,1fr) auto;padding:12px;background:#fff;border-color:#cbd5e1;border-radius:8px;box-shadow:none}.gya-cloud-panel .gya-target-icon{display:none}.gya-cloud-panel .gya-target-copy{min-width:0}.gya-cloud-panel .gya-target-copy strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.gya-cloud-panel .gya-target-copy.is-empty strong{overflow:visible;white-space:normal;overflow-wrap:anywhere}.gya-cloud-panel .gya-target-change{white-space:nowrap;flex:none}.gya-cloud-panel .gya-card-heading .gya-step{display:none}.gya-cloud-panel .gya-target-section{margin-top:12px}.gya-cloud-panel .gya-resource-head>div{min-width:0;overflow-wrap:anywhere}.gya-cloud-panel .gya-tree-name{min-width:0;overflow-wrap:anywhere}.gya-cloud-panel .gya-notice{overflow-wrap:anywhere}.gya-cloud-panel .gya-file-drop{padding:18px;background:#fafbfc;border-color:#cbd5e1}.gya-cloud-panel .gya-footer-hint{min-width:0}.gya-cloud-panel .gya-footer-hint small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.gya-cloud-mask{position:fixed;inset:0;z-index:2147483645;display:grid;place-items:center;padding:20px;background:rgba(15,23,42,.56);backdrop-filter:blur(3px);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}.gya-cloud-panel{width:min(800px,calc(100vw - 32px));max-height:min(900px,calc(100vh - 40px));display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(255,255,255,.78);border-radius:20px;background:#f8fafc;color:#0f172a;box-shadow:0 30px 100px rgba(15,23,42,.38)}button,textarea,input{font:inherit}.gya-cloud-header{display:flex;align-items:center;justify-content:space-between;padding:19px 24px;border-bottom:1px solid #e2e8f0;background:linear-gradient(135deg,#fff 0%,#fff7ed 100%)}.gya-title-wrap{display:flex;align-items:center;gap:12px}.gya-title-icon{display:grid;width:38px;height:38px;place-items:center;border-radius:12px;background:#f97316;color:#fff;font-size:25px;font-weight:300;box-shadow:0 8px 22px rgba(249,115,22,.25)}.gya-cloud-header h2{margin:0;font-size:20px;letter-spacing:.01em}.gya-cloud-header p{margin:3px 0 0;color:#64748b;font-size:12px}.gya-close{width:34px;height:34px;border:0;border-radius:9px;background:transparent;color:#64748b;font-size:27px;line-height:1;cursor:pointer}.gya-close:hover{background:rgba(255,255,255,.8);color:#0f172a}.gya-cloud-body{min-height:0;overflow:auto;padding:18px 22px 22px}.gya-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-bottom:14px;padding:4px;border:1px solid #e2e8f0;border-radius:12px;background:#eaf0f6}.gya-tabs button{display:flex;align-items:center;justify-content:center;gap:7px;border:0;border-radius:9px;background:transparent;color:#64748b;padding:9px 16px;cursor:pointer;transition:.16s ease}.gya-tabs button.active{background:#fff;color:#c2410c;font-weight:700;box-shadow:0 2px 8px rgba(15,23,42,.09)}.gya-card{margin-top:12px;padding:16px;border:1px solid #e2e8f0;border-radius:14px;background:#fff;box-shadow:0 1px 2px rgba(15,23,42,.03)}.gya-card-heading{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:12px}.gya-card-heading>div{display:flex;align-items:center;gap:9px}.gya-card-heading strong{font-size:14px}.gya-card-heading>small{color:#64748b;text-align:right}.gya-step{display:grid;width:24px;height:24px;place-items:center;border-radius:8px;background:#fff7ed;color:#c2410c;font-size:12px;font-weight:800}.gya-step.done{background:#ecfdf5;color:#047857}.gya-input-label{display:block}.gya-input-label textarea{box-sizing:border-box;width:100%;min-height:116px;resize:vertical;border:1px solid #cbd5e1;border-radius:11px;background:#fbfdff;padding:12px 13px;color:#0f172a;outline:none;transition:.16s ease}.gya-input-label textarea:focus{border-color:#f97316;background:#fff;box-shadow:0 0 0 3px rgba(249,115,22,.12)}.gya-file-drop{position:relative;display:flex;align-items:center;gap:12px;border:1px dashed #fdba74;border-radius:12px;background:#fffaf5;padding:15px;cursor:pointer;transition:.16s ease}.gya-file-drop:hover{border-color:#f97316;background:#fff7ed}.gya-file-drop.selected{border-style:solid;border-color:#86efac;background:#f0fdf4}.gya-file-input{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}.gya-file-icon{display:grid;width:36px;height:36px;flex:none;place-items:center;border-radius:10px;background:#ffedd5;color:#c2410c;font-size:19px;font-weight:800}.gya-file-drop.selected .gya-file-icon{background:#dcfce7;color:#047857}.gya-file-copy{min-width:0;display:grid;flex:1}.gya-file-copy strong,.gya-file-copy small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.gya-file-copy small{margin-top:2px;color:#64748b}.gya-file-action{flex:none;color:#c2410c;font-weight:700}.gya-retry{margin-top:9px;border:0;background:transparent;color:#c2410c;padding:4px 0;text-decoration:underline;cursor:pointer}.gya-target-button{box-sizing:border-box;width:100%;display:grid;grid-template-columns:38px minmax(0,1fr) auto;align-items:center;gap:11px;border:1px solid #e2e8f0;border-radius:11px;background:#f8fafc;padding:11px 12px;text-align:left;cursor:pointer}.gya-target-button:hover{border-color:#fdba74;background:#fffaf5}.gya-target-icon{display:grid;width:36px;height:36px;place-items:center;border-radius:10px;background:#fff;color:#f97316;font-size:19px}.gya-target-copy{min-width:0;display:grid}.gya-target-copy small{color:#64748b}.gya-target-copy strong{overflow:hidden;margin-top:1px;text-overflow:ellipsis;white-space:nowrap}.gya-target-change{color:#c2410c;font-weight:700}.gya-toggle{display:flex;align-items:center;gap:8px;margin-top:11px;color:#475569;font-size:13px}.gya-toggle input{accent-color:#f97316}.gya-recent{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin-top:10px}.gya-recent>span{color:#64748b;font-size:12px}.gya-recent button{max-width:170px;overflow:hidden;border:1px solid #cbd5e1;border-radius:999px;background:#fff;color:#334155;padding:5px 10px;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}.gya-recent button.selected{border-color:#f97316;background:#fff7ed;color:#c2410c}.gya-resource{overflow:hidden;margin-top:9px;border:1px solid #e2e8f0;border-radius:11px;background:#fff}.gya-resource-head{display:flex;align-items:center;gap:10px;padding:11px 12px;background:#f8fafc}.gya-resource-head>div{min-width:0;display:grid}.gya-resource-head strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.gya-resource-head small{color:#64748b}.gya-resource-icon{font-size:19px}.gya-tree{max-height:270px;overflow:auto;border-top:1px solid #e2e8f0}.gya-tree-row{display:grid;grid-template-columns:18px 20px minmax(0,1fr) auto;align-items:center;gap:6px;min-height:36px;padding-right:11px}.gya-tree-row:hover{background:#fff7ed}.gya-tree-row input{accent-color:#f97316}.gya-tree-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.gya-tree-row small{color:#64748b}.gya-failures{margin-top:11px;border:1px solid #fde68a;border-radius:10px;background:#fffbeb;color:#92400e;padding:9px 11px}.gya-failures summary{cursor:pointer;font-weight:700}.gya-failures ul{max-height:140px;overflow:auto;margin:8px 0 0;padding-left:18px}.gya-failures li{display:grid;margin-top:5px;overflow-wrap:anywhere}.gya-failures li span{color:#b45309;font-size:12px}.gya-progress,.gya-notice{display:flex;align-items:center;gap:9px;margin-top:12px;padding:10px 12px;border-radius:10px}.gya-progress{background:#eff6ff;color:#1d4ed8}.gya-spinner{width:14px;height:14px;flex:none;border:2px solid #bfdbfe;border-top-color:#2563eb;border-radius:50%;animation:gya-spin .8s linear infinite}.gya-warning{background:#fffbeb;color:#b45309}.gya-error{background:#fef2f2;color:#b91c1c}.gya-summary{justify-content:space-between;background:#eff6ff;color:#1d4ed8}.gya-summary-actions{display:flex;flex:none;align-items:center;gap:10px}.gya-summary button{flex:none;border:0;background:transparent;color:#1d4ed8;text-decoration:underline;cursor:pointer}.gya-cloud-footer{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px;padding:14px 22px;border-top:1px solid #e2e8f0;background:#fff;box-shadow:0 -8px 24px rgba(15,23,42,.04)}.gya-footer-hint{min-width:0;display:grid}.gya-footer-hint strong{font-size:13px}.gya-footer-hint small{overflow:hidden;margin-top:2px;color:#64748b;text-overflow:ellipsis;white-space:nowrap}.gya-footer-actions{display:flex;flex:none;flex-wrap:wrap;justify-content:flex-end;gap:9px}.gya-cloud-footer button{min-width:82px;border:1px solid #cbd5e1;border-radius:10px;background:#fff;color:#334155;padding:9px 16px;cursor:pointer}.gya-cloud-footer .gya-primary{min-width:126px;border-color:#f97316;background:#f97316;color:#fff;font-weight:750;box-shadow:0 7px 18px rgba(249,115,22,.22)}button:disabled{opacity:.5;cursor:not-allowed;box-shadow:none!important}button:focus-visible,textarea:focus-visible,.gya-file-drop:focus-within{outline:3px solid rgba(249,115,22,.22);outline-offset:2px}.gya-sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}@keyframes gya-spin{to{transform:rotate(360deg)}}
-@media(max-width:640px){.gya-cloud-mask{padding:8px}.gya-cloud-panel{width:100%;max-height:calc(100vh - 16px);border-radius:15px}.gya-cloud-header,.gya-cloud-body,.gya-cloud-footer{padding-left:14px;padding-right:14px}.gya-title-icon{width:34px;height:34px}.gya-cloud-header p{display:none}.gya-card{padding:13px}.gya-card-heading{align-items:flex-start}.gya-card-heading>small{max-width:48%}.gya-file-action{display:none}.gya-cloud-footer{align-items:stretch;flex-direction:column;gap:9px}.gya-footer-actions{display:grid;grid-template-columns:1fr 1.4fr}.gya-footer-actions:has([data-test="cloud-continue"]){grid-template-columns:1fr 1fr}.gya-footer-actions:has([data-test="cloud-continue"]) .gya-primary{grid-column:1 / -1}.gya-cloud-footer button{width:100%}.gya-summary{align-items:flex-start;flex-direction:column}.gya-tree-row{grid-template-columns:18px 20px minmax(0,1fr)}.gya-tree-row small{display:none}}
+.gya-source-toolbar{display:flex;align-items:center;justify-content:space-between}
+.gya-select-links{background:transparent;border:0;color:#1d4ed8;cursor:pointer;padding:6px 10px}
+.gya-cloud-panel .gya-input-label textarea{user-select:text!important;-webkit-user-select:text!important}
+.gya-cloud-panel .gya-input-label textarea::selection{background:#1d4ed8!important;color:#fff!important}
+.gya-source-card{margin-top:12px}
+.gya-cloud-panel .gya-input-label textarea{min-height:128px;line-height:1.65}
+.gya-cloud-panel .gya-recent{max-height:140px;overflow:auto}
+.gya-cloud-panel .gya-tabs{display:flex;width:fit-content;padding:3px;background:#f1f5f9;border-radius:8px}.gya-cloud-panel .gya-tabs button{padding:7px 22px;border-radius:5px}.gya-cloud-panel .gya-target-button{grid-template-columns:minmax(0,1fr) auto;padding:12px;background:#fff;border-color:#cbd5e1;border-radius:8px;box-shadow:none}.gya-cloud-panel .gya-target-icon{display:none}.gya-cloud-panel .gya-target-copy{min-width:0}.gya-cloud-panel .gya-target-copy strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.gya-cloud-panel .gya-target-copy.is-empty strong{overflow:visible;white-space:normal;overflow-wrap:anywhere}.gya-cloud-panel .gya-target-change{white-space:nowrap;flex:none}.gya-cloud-panel .gya-card-heading .gya-step{display:none}.gya-cloud-panel .gya-target-section{margin-top:12px}.gya-cloud-panel .gya-resource-head>div{min-width:0;overflow-wrap:anywhere}.gya-cloud-panel .gya-tree-name{min-width:0;overflow-wrap:anywhere}.gya-cloud-panel .gya-notice{overflow-wrap:anywhere}.gya-cloud-panel .gya-file-drop{padding:18px;background:#fafbfc;border-color:#cbd5e1}.gya-cloud-panel .gya-footer-hint{min-width:0}.gya-cloud-panel .gya-footer-hint small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}button,textarea,input{font:inherit}.gya-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-bottom:14px;padding:4px;border:1px solid #e2e8f0;border-radius:12px;background:#eaf0f6}.gya-tabs button{display:flex;align-items:center;justify-content:center;gap:7px;border:0;border-radius:9px;background:transparent;color:#64748b;padding:9px 16px;cursor:pointer;transition:.16s ease}.gya-tabs button.active{background:#fff;color:#c2410c;font-weight:700;box-shadow:0 2px 8px rgba(15,23,42,.09)}.gya-card{margin-top:12px;padding:16px;border:1px solid #e2e8f0;border-radius:14px;background:#fff;box-shadow:0 1px 2px rgba(15,23,42,.03)}.gya-card-heading{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:12px}.gya-card-heading>div{display:flex;align-items:center;gap:9px}.gya-card-heading strong{font-size:14px}.gya-card-heading>small{color:#64748b;text-align:right}.gya-step{display:grid;width:24px;height:24px;place-items:center;border-radius:8px;background:#fff7ed;color:#c2410c;font-size:12px;font-weight:800}.gya-step.done{background:#ecfdf5;color:#047857}.gya-input-label{display:block}.gya-input-label textarea{box-sizing:border-box;width:100%;min-height:116px;resize:vertical;border:1px solid #cbd5e1;border-radius:11px;background:#fbfdff;padding:12px 13px;color:#0f172a;outline:none;transition:.16s ease}.gya-input-label textarea:focus{border-color:#f97316;background:#fff;box-shadow:0 0 0 3px rgba(249,115,22,.12)}.gya-file-drop{position:relative;display:flex;align-items:center;gap:12px;border:1px dashed #fdba74;border-radius:12px;background:#fffaf5;padding:15px;cursor:pointer;transition:.16s ease}.gya-file-drop:hover{border-color:#f97316;background:#fff7ed}.gya-file-drop.selected{border-style:solid;border-color:#86efac;background:#f0fdf4}.gya-file-input{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}.gya-file-icon{display:grid;width:36px;height:36px;flex:none;place-items:center;border-radius:10px;background:#ffedd5;color:#c2410c;font-size:19px;font-weight:800}.gya-file-drop.selected .gya-file-icon{background:#dcfce7;color:#047857}.gya-file-copy{min-width:0;display:grid;flex:1}.gya-file-copy strong,.gya-file-copy small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.gya-file-copy small{margin-top:2px;color:#64748b}.gya-file-action{flex:none;color:#c2410c;font-weight:700}.gya-retry{margin-top:9px;border:0;background:transparent;color:#c2410c;padding:4px 0;text-decoration:underline;cursor:pointer}.gya-target-button{box-sizing:border-box;width:100%;display:grid;grid-template-columns:38px minmax(0,1fr) auto;align-items:center;gap:11px;border:1px solid #e2e8f0;border-radius:11px;background:#f8fafc;padding:11px 12px;text-align:left;cursor:pointer}.gya-target-button:hover{border-color:#fdba74;background:#fffaf5}.gya-target-icon{display:grid;width:36px;height:36px;place-items:center;border-radius:10px;background:#fff;color:#f97316;font-size:19px}.gya-target-copy{min-width:0;display:grid}.gya-target-copy small{color:#64748b}.gya-target-copy strong{overflow:hidden;margin-top:1px;text-overflow:ellipsis;white-space:nowrap}.gya-target-change{color:#c2410c;font-weight:700}.gya-toggle{display:flex;align-items:center;gap:8px;margin-top:11px;color:#475569;font-size:13px}.gya-toggle input{accent-color:#f97316}.gya-recent{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin-top:10px}.gya-recent>span{color:#64748b;font-size:12px}.gya-recent button{max-width:170px;overflow:hidden;border:1px solid #cbd5e1;border-radius:999px;background:#fff;color:#334155;padding:5px 10px;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}.gya-recent button.selected{border-color:#f97316;background:#fff7ed;color:#c2410c}.gya-resource{overflow:hidden;margin-top:9px;border:1px solid #e2e8f0;border-radius:11px;background:#fff}.gya-resource-head{display:flex;align-items:center;gap:10px;padding:11px 12px;background:#f8fafc}.gya-resource-head>div{min-width:0;display:grid}.gya-resource-head strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.gya-resource-head small{color:#64748b}.gya-resource-icon{font-size:19px}.gya-tree{max-height:270px;overflow:auto;border-top:1px solid #e2e8f0}.gya-tree-row{display:grid;grid-template-columns:18px 20px minmax(0,1fr) auto;align-items:center;gap:6px;min-height:36px;padding-right:11px}.gya-tree-row:hover{background:#fff7ed}.gya-tree-row input{accent-color:#f97316}.gya-tree-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.gya-tree-row small{color:#64748b}.gya-failures{margin-top:11px;border:1px solid #fde68a;border-radius:10px;background:#fffbeb;color:#92400e;padding:9px 11px}.gya-failures summary{cursor:pointer;font-weight:700}.gya-failures ul{max-height:140px;overflow:auto;margin:8px 0 0;padding-left:18px}.gya-failures li{display:grid;margin-top:5px;overflow-wrap:anywhere}.gya-failures li span{color:#b45309;font-size:12px}.gya-progress,.gya-notice{display:flex;align-items:center;gap:9px;margin-top:12px;padding:10px 12px;border-radius:10px}.gya-progress{background:#eff6ff;color:#1d4ed8}.gya-spinner{width:14px;height:14px;flex:none;border:2px solid #bfdbfe;border-top-color:#2563eb;border-radius:50%;animation:gya-spin .8s linear infinite}.gya-warning{background:#fffbeb;color:#b45309}.gya-error{background:#fef2f2;color:#b91c1c}.gya-summary{justify-content:space-between;background:#eff6ff;color:#1d4ed8}.gya-summary-actions{display:flex;flex:none;align-items:center;gap:10px}.gya-summary button{flex:none;border:0;background:transparent;color:#1d4ed8;text-decoration:underline;cursor:pointer}.gya-footer-hint{min-width:0;display:grid}.gya-footer-hint strong{font-size:13px}.gya-footer-hint small{overflow:hidden;margin-top:2px;color:#64748b;text-overflow:ellipsis;white-space:nowrap}.gya-footer-actions{display:flex;flex:none;flex-wrap:wrap;justify-content:flex-end;gap:9px}button:disabled{opacity:.5;cursor:not-allowed;box-shadow:none!important}button:focus-visible,textarea:focus-visible,.gya-file-drop:focus-within{outline:3px solid rgba(249,115,22,.22);outline-offset:2px}.gya-sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}@keyframes gya-spin{to{transform:rotate(360deg)}}
+@media(max-width:640px){.gya-card{padding:13px}.gya-card-heading{align-items:flex-start}.gya-card-heading>small{max-width:48%}.gya-file-action{display:none}.gya-footer-actions{display:grid;grid-template-columns:1fr 1.4fr}.gya-footer-actions:has([data-test="cloud-continue"]){grid-template-columns:1fr 1fr}.gya-footer-actions:has([data-test="cloud-continue"]) .gya-primary{grid-column:1 / -1}.gya-summary{align-items:flex-start;flex-direction:column}.gya-tree-row{grid-template-columns:18px 20px minmax(0,1fr)}.gya-tree-row small{display:none}}
 </style>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import '../styles/dialog.css';
+import { useProgressDisplay } from '../composables/useProgressDisplay';
+import ToolDrawer from './ToolDrawer.vue';
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import CleanupRuleEditor from './CleanupRuleEditor.vue';
 import { cleanupRuleSummary } from '../utils/cleanupRulePresentation';
@@ -49,7 +50,7 @@ const selectedIds = ref(new Set<string>());
 const busy = ref(false);
 const scanState = ref<'idle' | 'scanning' | 'complete' | 'failed' | 'canceled'>('idle');
 const operationMessage = ref('');
-const progress = ref<ProgressInfo | null>(null);
+const progress = useProgressDisplay();
 const progressPercent = computed(() => {
   if (!progress.value || progress.value.total <= 0) return 0;
   return Math.round(Math.min(100, Math.max(0, (progress.value.current / progress.value.total) * 100)));
@@ -120,7 +121,7 @@ watch([rules, recursive], () => {
   configurationGeneration += 1;
   clearScanResults();
   errorMessage.value = '';
-  configurationMessage.value = '规则或扫描范围已更改，请重新预扫描。';
+  configurationMessage.value = '规则或扫描范围已更改，请重新扫描。';
 }, { deep: true, flush: 'sync' });
 function clearScanResults(): void {
   scanState.value = 'idle';
@@ -174,9 +175,8 @@ async function restoreBuiltInDefaults(): Promise<void> {
   applyDefaults(clearCleanerDefaults(), '已清除保存并恢复内置 txt 默认规则');
 }
 function toggleItem(fileId: string, checked: boolean): void {
-  const next = new Set(selectedIds.value);
-  checked ? next.add(fileId) : next.delete(fileId);
-  selectedIds.value = next;
+  if (checked) selectedIds.value.add(fileId);
+  else selectedIds.value.delete(fileId);
 }
 function selectAll(): void { selectedIds.value = new Set(matches.value.map(({ item }) => item.fileId)); }
 function selectNone(): void { selectedIds.value = new Set(); }
@@ -259,7 +259,7 @@ async function execute(items = selectedItems.value): Promise<void> {
     danger: true,
   })) return;
   if (configurationGeneration !== confirmedGeneration || !canScan.value) {
-    errorMessage.value = '确认期间规则或扫描范围已变化，请重新预扫描';
+    errorMessage.value = '确认期间规则或扫描范围已变化，请重新扫描';
     return;
   }
   const confirmedCurrent = getCurrentDirectory();
@@ -284,7 +284,7 @@ async function execute(items = selectedItems.value): Promise<void> {
     const latestIds = new Set(latestItems.map((item) => item.fileId));
     const missing = items.filter((item) => !latestIds.has(item.fileId));
     if (missing.length) {
-      errorMessage.value = `确认后有 ${missing.length} 个选中项已不在完整复扫结果中，请重新预扫描`;
+      errorMessage.value = `确认后有 ${missing.length} 个选中项已不在完整复扫结果中，请重新扫描`;
       return;
     }
     const summary = await trashCleanupItems(props.api, items, {
@@ -321,112 +321,93 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Teleport to="body">
-    <div class="gya-mask gya-dialog-theme" @keydown.esc.prevent.stop="!busy && emit('close')" @click.self="!busy && emit('close')">
-      <section class="gya-panel" role="dialog" aria-modal="true" aria-label="光鸭文件清理工具">
-        <header class="gya-panel-header">
-          <div class="gya-title-wrap">
-            <span class="gya-title-icon" aria-hidden="true">⌁</span>
-            <div><h2>清理文件</h2><p>按规则查找文件，确认后统一移入回收站</p></div>
-          </div>
-          <div class="gya-header-side">
-            <span class="gya-directory-chip" :title="directory.name">{{ directory.name }}</span>
-            <button class="gya-close" :disabled="busy" aria-label="关闭清理文件" @click="emit('close')">×</button>
-          </div>
-        </header>
+  <ToolDrawer title="清理文件" panel-class="gya-cleaner" :wide="matches.length > 0"
+    :context="`${directory.name} · ${recursive ? '含子目录' : '仅当前目录'}${matches.length ? ` · 命中 ${matches.length} 项` : ''}`"
+    :busy="busy" @close="emit('close')">
+    <div class="gya-clean-workspace" :class="{ 'has-matches': matches.length }">
+    <div class="gya-clean-config">
+    <section class="gya-card gya-clean-scope">
+      <label class="gya-scope"><input v-model="recursive" type="checkbox" :disabled="busy"> 包含全部子目录</label>
+      <RequestSpeedControl v-model="speedMode" :disabled="busy" />
+    </section>
 
-        <div class="gya-panel-body">
-          <section class="gya-card">
-            <div class="gya-card-heading">
-              <div><span class="gya-step">1</span><strong>扫描范围与速度</strong></div>
-              <small>先确定影响范围，再执行预扫描</small>
-            </div>
-            <div class="gya-scope">
-              <label><input v-model="recursive" type="checkbox" :disabled="busy"><span><b>包含全部子目录</b><small>递归扫描会更慢，且影响范围更大</small></span></label>
-              <span class="gya-safe-note">仅移入回收站，不会永久删除</span>
-            </div>
-            <RequestSpeedControl v-model="speedMode" :disabled="busy" />
-          </section>
-
-          <section class="gya-card">
-            <div class="gya-card-heading">
-              <div><span class="gya-step">2</span><strong>清理规则</strong></div>
-              <small>{{ rules.filter(rule => rule.enabled).length }} 条启用 · 满足任意一条即可命中</small>
-            </div>
-            <div ref="ruleEditorHost">
-            <CleanupRuleEditor
-              :rule="editingRule"
-              :reset-key="editorResetKey"
-              :disabled="busy"
-              @commit="commitRules"
-              @cancel="cancelRuleEdit"
-              @pending-change="draftPending = $event"
-            />
-            </div>
-            <p v-if="draftPending" class="gya-rule-guidance" role="status">请先{{ editingRule ? '保存修改' : '添加规则' }}或取消当前输入，再进行预扫描或保存默认。</p>
-            <div class="gya-rule-list" aria-label="已添加的清理规则">
-              <div v-for="rule in rules" :key="rule.id" class="gya-rule-summary-row" :class="{ 'is-disabled': !rule.enabled, 'is-editing': editingRuleId === rule.id }">
-                <input type="checkbox" :checked="rule.enabled" :disabled="busy || draftPending" :aria-label="`启用规则：${cleanupRuleSummary(rule)}`" @change="toggleRule(rule.id)">
-                <button class="gya-rule-summary" :disabled="busy || draftPending" :aria-label="`编辑规则：${cleanupRuleSummary(rule)}`" @click="editRule(rule.id)"><span>{{ cleanupRuleSummary(rule) }}</span><small>{{ editingRuleId === rule.id ? '正在编辑' : rule.enabled ? '点击修改' : '已停用' }}</small></button>
-                <button class="gya-danger-link" :disabled="busy || draftPending" :aria-label="`删除规则：${cleanupRuleSummary(rule)}`" @click="removeRule(rule.id)">删除</button>
-              </div>
-              <div v-if="!rules.length" class="gya-empty-state">还没有清理规则，请在上方选择类别并添加条件。</div>
-            </div>
-
-            <details class="gya-settings">
-              <summary>默认规则{{ hasSavedDefaults ? ' · 已保存' : '' }}</summary>
-            <div class="gya-defaults">
-              <label><input v-model="saveRecursiveSetting" type="checkbox" :disabled="busy"> 保存默认时记住递归设置</label>
-              <div class="gya-default-buttons">
-                <button class="gya-secondary" :disabled="!canScan" @click="saveCurrentDefaults">保存为默认</button>
-                <button class="gya-secondary" :disabled="busy || draftPending || !hasSavedDefaults" @click="restoreSavedDefaults">恢复已保存</button>
-                <button class="gya-secondary" :disabled="busy || draftPending" @click="restoreBuiltInDefaults">恢复内置默认</button>
-              </div>
-            </div>
-            </details>
-            <p v-if="presetMessage" class="gya-preset-message" role="status">{{ presetMessage }}</p>
-          </section>
-
-          <div v-if="progress" class="gya-progress" role="progressbar" :aria-valuenow="progressPercent" aria-valuemin="0" aria-valuemax="100">
-            <div class="gya-progress-head"><span>{{ progress.message }}</span><b>{{ progressPercent }}%</b></div>
-            <div class="gya-progress-track"><span :style="{ width: `${progressPercent}%` }"></span></div>
-          </div>
-          <p v-if="errorMessage" class="gya-error" role="alert">{{ errorMessage }}</p>
-          <p v-if="configurationMessage" class="gya-preset-message" role="status">{{ configurationMessage }}</p>
-          <p v-if="operationMessage" class="gya-preset-message" role="status">{{ operationMessage }}</p>
-          <div v-if="scanState === 'complete' && !matches.length && !operationMessage" class="gya-empty-state" role="status">扫描完成，没有符合当前规则的项目。可调整规则后重新扫描。</div>
-          <div v-if="scanState === 'canceled' && !operationMessage" class="gya-empty-state" role="status">扫描已取消，可重新开始。</div>
-
-          <section v-if="matches.length" class="gya-card gya-results-card">
-            <div class="gya-card-heading gya-result-heading">
-              <div><span class="gya-step done">✓</span><strong>扫描结果</strong></div>
-              <div class="gya-result-actions"><b>命中 {{ matches.length }} 项 · 已选 {{ selectedItems.length }} 项 · {{ formatSize(selectedSize) }}</b><span><button :disabled="busy" @click="selectAll">全选</button><button :disabled="busy" @click="selectNone">全不选</button></span></div>
-            </div>
-            <div class="gya-table-wrap">
-              <table><thead><tr><th></th><th>名称</th><th>类型</th><th>大小</th><th>命中规则</th></tr></thead>
-                <tbody><tr v-for="match in pageMatches" :key="match.item.fileId">
-                  <td><input type="checkbox" :checked="selectedIds.has(match.item.fileId)" :disabled="busy" @change="toggleItem(match.item.fileId, ($event.target as HTMLInputElement).checked)"></td>
-                  <td :title="match.item.fileName">{{ match.item.fileName }}</td><td>{{ match.item.resType === 2 ? '目录' : (match.item.ext || '文件') }}</td>
-                  <td>{{ match.item.resType === 1 ? formatSize(match.item.fileSize) : '-' }}</td><td>{{ match.ruleIds.length }}</td>
-                </tr></tbody></table>
-            </div>
-            <div class="gya-pagination"><button :disabled="page <= 1" @click="page--">上一页</button><span>{{ page }} / {{ totalPages }}</span><button :disabled="page >= totalPages" @click="page++">下一页</button></div>
-          </section>
+    <section class="gya-card">
+      <div class="gya-card-heading">
+        <div><strong>清理规则</strong></div>
+        <small>启用 {{ rules.filter(rule => rule.enabled).length }} 条 · 符合任一条即可</small>
+      </div>
+      <div ref="ruleEditorHost">
+      <CleanupRuleEditor
+        :rule="editingRule"
+        :reset-key="editorResetKey"
+        :disabled="busy"
+        @commit="commitRules"
+        @cancel="cancelRuleEdit"
+        @pending-change="draftPending = $event"
+      />
+      </div>
+      <p v-if="draftPending" class="gya-rule-guidance" role="status">请先{{ editingRule ? '保存修改' : '添加规则' }}或取消当前输入，再进行扫描或保存默认。</p>
+      <div class="gya-rule-list" aria-label="已添加的清理规则">
+        <div v-for="rule in rules" :key="rule.id" class="gya-rule-summary-row" :class="{ 'is-disabled': !rule.enabled, 'is-editing': editingRuleId === rule.id }">
+          <input type="checkbox" :checked="rule.enabled" :disabled="busy || draftPending" :aria-label="`启用规则：${cleanupRuleSummary(rule)}`" @change="toggleRule(rule.id)">
+          <button class="gya-rule-summary" :disabled="busy || draftPending" :aria-label="`编辑规则：${cleanupRuleSummary(rule)}`" @click="editRule(rule.id)"><span>{{ cleanupRuleSummary(rule) }}</span><small>{{ editingRuleId === rule.id ? '正在编辑' : rule.enabled ? '点击修改' : '已停用' }}</small></button>
+          <button class="gya-danger-link" :disabled="busy || draftPending" :aria-label="`删除规则：${cleanupRuleSummary(rule)}`" @click="removeRule(rule.id)">删除</button>
         </div>
+        <div v-if="!rules.length" class="gya-empty-state">还没有清理规则，请在上方选择类别并添加条件。</div>
+      </div>
 
-        <footer class="gya-panel-footer">
-          <div class="gya-footer-hint"><strong>{{ matches.length ? `已选择 ${selectedItems.length} 个清理项` : '准备好后先进行预扫描' }}</strong><small>{{ recursive ? '范围：当前目录及全部子目录' : '范围：仅当前目录' }}</small></div>
-          <div class="gya-footer-actions">
-            <button class="gya-secondary" :disabled="busy" @click="emit('close')">关闭</button>
-            <button v-if="busy" class="gya-secondary" @click="cancel">取消后续操作</button>
-            <button v-if="failedItems.length && !busy" class="gya-secondary" :disabled="!canScan" @click="retryFailures">重试失败项（{{ failedItems.length }}）</button>
-            <button v-if="!busy" :disabled="!canScan" :class="matches.length ? 'gya-secondary' : 'gya-primary'" @click="scan">{{ matches.length ? '重新预扫描' : '预扫描' }}</button>
-            <button v-if="matches.length && !busy" class="gya-danger" :disabled="!canScan || !selectedItems.length" @click="execute()">将选中项移入回收站</button>
-          </div>
-        </footer>
-      </section>
+      <details class="gya-settings">
+        <summary>默认规则{{ hasSavedDefaults ? ' · 已保存' : '' }}</summary>
+      <div class="gya-defaults">
+        <label><input v-model="saveRecursiveSetting" type="checkbox" :disabled="busy"> 保存默认时记住递归设置</label>
+        <div class="gya-default-buttons">
+          <button class="gya-secondary" :disabled="!canScan" @click="saveCurrentDefaults">保存为默认</button>
+          <button class="gya-secondary" :disabled="busy || draftPending || !hasSavedDefaults" @click="restoreSavedDefaults">恢复已保存</button>
+          <button class="gya-secondary" :disabled="busy || draftPending" @click="restoreBuiltInDefaults">恢复内置默认</button>
+        </div>
+      </div>
+      </details>
+      <p v-if="presetMessage" class="gya-preset-message" role="status">{{ presetMessage }}</p>
+    </section>
+
+    <div v-if="progress" class="gya-progress" role="progressbar" :aria-valuenow="progressPercent" aria-valuemin="0" aria-valuemax="100">
+      <div class="gya-progress-head"><span>{{ progress.message }}</span><b>{{ progressPercent }}%</b></div>
+      <div class="gya-progress-track"><span :style="{ width: `${progressPercent}%` }"></span></div>
     </div>
-  </Teleport>
+    <p v-if="errorMessage" class="gya-error" role="alert">{{ errorMessage }}</p>
+    <p v-if="configurationMessage" class="gya-preset-message" role="status">{{ configurationMessage }}</p>
+    <p v-if="operationMessage" class="gya-preset-message" role="status">{{ operationMessage }}</p>
+    <div v-if="scanState === 'complete' && !matches.length && !operationMessage" class="gya-empty-state" role="status">扫描完成，没有符合当前规则的项目。可调整规则后重新扫描。</div>
+    <div v-if="scanState === 'canceled' && !operationMessage" class="gya-empty-state" role="status">扫描已取消，可重新开始。</div>
+
+    </div>
+    <section v-if="matches.length" class="gya-card gya-results-card">
+      <div class="gya-card-heading gya-result-heading">
+        <div><strong>扫描结果</strong></div>
+        <div class="gya-result-actions"><b>命中 {{ matches.length }} 项 · 已选 {{ selectedItems.length }} 项 · {{ formatSize(selectedSize) }}</b><span><button :disabled="busy" @click="selectAll">全选</button><button :disabled="busy" @click="selectNone">全不选</button></span></div>
+      </div>
+      <div class="gya-table-wrap">
+        <table><thead><tr><th></th><th>名称</th><th>类型</th><th>大小</th><th>命中规则</th></tr></thead>
+          <tbody><tr v-for="match in pageMatches" :key="match.item.fileId">
+            <td><input type="checkbox" :aria-label="`选择 ${match.item.fileName}`" :checked="selectedIds.has(match.item.fileId)" :disabled="busy" @change="toggleItem(match.item.fileId, ($event.target as HTMLInputElement).checked)"></td>
+            <td :title="match.item.fileName">{{ match.item.fileName }}</td><td>{{ match.item.resType === 2 ? '目录' : (match.item.ext || '文件') }}</td>
+            <td>{{ match.item.resType === 1 ? formatSize(match.item.fileSize) : '-' }}</td><td>{{ match.ruleIds.length }}</td>
+          </tr></tbody></table>
+      </div>
+      <div v-if="totalPages > 1" class="gya-pagination"><button :disabled="page <= 1" @click="page--">上一页</button><span>{{ page }} / {{ totalPages }}</span><button :disabled="page >= totalPages" @click="page++">下一页</button></div>
+    </section>
+    </div>
+    <template #footer>
+      <div class="gya-footer-hint"><strong>{{ matches.length ? `已选 ${selectedItems.length} 项 · ${formatSize(selectedSize)}` : '扫描后可勾选要清理的文件' }}</strong><small>仅移入回收站，不会永久删除</small></div>
+      <div class="gya-footer-actions">
+        <button class="gya-secondary" :disabled="busy" @click="emit('close')">关闭</button>
+        <button v-if="busy" class="gya-secondary" @click="cancel">取消后续操作</button>
+        <button v-if="failedItems.length && !busy" class="gya-secondary" :disabled="!canScan" @click="retryFailures">重试失败项（{{ failedItems.length }}）</button>
+        <button v-if="!busy" :disabled="!canScan" :class="matches.length ? 'gya-secondary' : 'gya-primary'" @click="scan">{{ matches.length ? '重新扫描' : '扫描文件' }}</button>
+        <button v-if="matches.length && !busy" class="gya-danger" :disabled="!canScan || !selectedItems.length" @click="execute()">将选中项移入回收站</button>
+      </div>
+    </template>
+  </ToolDrawer>
   <ConfirmDialog
     :options="confirmation"
     @confirm="confirmConfirmation"
@@ -435,9 +416,26 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.gya-clean-scope{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+.gya-clean-scope .gya-scope{display:flex;align-items:center;flex-direction:row;gap:6px;border:0;background:transparent;padding:0}
+.gya-clean-scope :deep(.gya-speed-control){margin:0;padding:0}
+.gya-clean-workspace .gya-result-heading{flex-wrap:wrap}
+.gya-results-card .gya-table-wrap table{table-layout:fixed;min-width:480px}
+.gya-results-card th:first-child{width:40px}
+.gya-results-card th:nth-child(3){width:65px}
+.gya-results-card th:nth-child(4){width:90px}
+.gya-results-card th:nth-child(5){width:92px}
+.gya-results-card th{box-sizing:border-box}
+.gya-clean-workspace .gya-clean-config{min-width:0}
+@media(min-width:1100px){
+  .gya-clean-workspace.has-matches{display:grid;grid-template-columns:minmax(410px,42%) minmax(0,1fr);gap:24px;min-height:0;height:100%}
+  .has-matches .gya-clean-config{overflow:auto;padding-right:10px}
+  .has-matches .gya-results-card{display:flex;flex-direction:column;min-width:0;min-height:0;margin:0}
+  .has-matches .gya-results-card .gya-table-wrap{max-height:none;min-height:0;overflow:auto}
+}
+@media(max-width:1099px){.gya-clean-workspace.has-matches{display:flex;flex-direction:column-reverse;gap:20px}}
 .gya-rule-guidance{margin:10px 0;color:#9a3412;font-size:13px}.gya-rule-list{display:grid;gap:8px;margin-top:14px}.gya-rule-summary-row{display:grid;grid-template-columns:18px minmax(0,1fr) auto;align-items:center;gap:12px;padding:10px 12px;border:1px solid #e2e8f0;border-radius:8px;background:#fff}.gya-rule-summary-row.is-disabled{background:#f8fafc;color:#64748b}.gya-rule-summary-row.is-editing{border-color:#fb923c}.gya-rule-summary{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0;border:0;background:transparent;text-align:left;color:inherit;cursor:pointer;padding:2px 0}.gya-rule-summary span{overflow-wrap:anywhere;min-width:0}.gya-rule-summary small{flex:none;font-size:12px;color:#64748b}.gya-defaults.gya-defaults{margin-top:0;padding:0;border:0}
-@media(max-width:560px){.gya-rule-summary{align-items:flex-start;flex-direction:column;gap:3px}.gya-rule-summary-row{gap:8px;padding:10px}}
-.gya-mask{position:fixed;inset:0;z-index:2147483645;display:grid;place-items:center;padding:20px;box-sizing:border-box;background:rgba(15,23,42,.56);backdrop-filter:blur(3px);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:#1f2937}.gya-panel{width:min(1040px,calc(100vw - 32px));max-height:min(900px,calc(100vh - 40px));display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(255,255,255,.75);border-radius:20px;background:#f8fafc;box-shadow:0 30px 100px rgba(15,23,42,.38)}button,input,select{font:inherit}.gya-panel-header{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:18px 22px;border-bottom:1px solid #e2e8f0;background:linear-gradient(135deg,#fff 0%,#fff7ed 100%)}.gya-title-wrap,.gya-header-side{display:flex;align-items:center;gap:12px}.gya-title-icon{display:grid;width:38px;height:38px;flex:none;place-items:center;border-radius:12px;background:#f97316;color:#fff;font-size:24px;font-weight:800;box-shadow:0 8px 22px rgba(249,115,22,.24)}h2{margin:0;font-size:20px}.gya-panel-header p{margin:3px 0 0;color:#64748b;font-size:12px}.gya-directory-chip{max-width:260px;overflow:hidden;border:1px solid #fed7aa;border-radius:999px;background:#fff7ed;color:#9a3412;padding:6px 10px;text-overflow:ellipsis;white-space:nowrap}.gya-close{width:34px;height:34px;border:0;border-radius:9px;background:transparent;color:#64748b;font-size:27px;line-height:1;cursor:pointer}.gya-close:hover{background:#fff;color:#0f172a}.gya-panel-body{min-height:0;overflow:auto;padding:16px 20px 22px}.gya-card{margin-top:12px;padding:15px;border:1px solid #e2e8f0;border-radius:14px;background:#fff;box-shadow:0 1px 2px rgba(15,23,42,.03)}.gya-card:first-child{margin-top:0}.gya-card-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}.gya-card-heading>div:first-child{display:flex;align-items:center;gap:9px}.gya-card-heading>small{color:#64748b}.gya-step{display:grid;width:24px;height:24px;place-items:center;border-radius:8px;background:#fff7ed;color:#c2410c;font-size:12px;font-weight:800}.gya-step.done{background:#ecfdf5;color:#047857}.gya-scope{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:11px 12px;border:1px solid #fed7aa;border-radius:10px;background:#fffaf5}.gya-scope>label{display:flex;align-items:flex-start;gap:9px}.gya-scope>label>span{display:grid}.gya-scope small{color:#9a3412;font-size:12px}.gya-safe-note{flex:none;border-radius:999px;background:#dcfce7;color:#166534;padding:5px 9px;font-size:12px;font-weight:700}.gya-add-rule{border:1px solid #fdba74;border-radius:9px;background:#fff7ed;color:#c2410c;padding:7px 11px;font-weight:700;cursor:pointer}.gya-rules{display:grid;gap:8px}.gya-rule{display:grid;grid-template-columns:20px 118px minmax(150px,1fr) 104px 110px 148px 44px;gap:8px;align-items:center;padding:9px;border:1px solid #e2e8f0;border-radius:10px;background:#f8fafc}.gya-rule input,.gya-rule select{box-sizing:border-box;min-width:0;border:1px solid #cbd5e1;border-radius:7px;background:#fff;padding:7px}.gya-rule-enabled{width:16px!important;height:16px;accent-color:#f97316}.gya-mini,.gya-size{white-space:nowrap;color:#475569;font-size:12px}.gya-mini input{margin-right:4px;accent-color:#f97316}.gya-size input{width:58px;padding:6px}.gya-danger-link{border:0;background:transparent;color:#dc2626;cursor:pointer}.gya-defaults{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px;padding:10px 12px;border:1px solid #e2e8f0;border-radius:10px;background:#fff}.gya-defaults>label{color:#475569;font-size:12px}.gya-default-buttons{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:7px}.gya-preset-message{margin:9px 0 0;border-radius:8px;background:#eff6ff;color:#1d4ed8;padding:8px 10px}.gya-progress,.gya-error{margin-top:12px;border-radius:10px;padding:11px 12px}.gya-progress{border:1px solid #bfdbfe;background:#eff6ff}.gya-progress-head{display:flex;justify-content:space-between;gap:12px;color:#1d4ed8;font-size:13px}.gya-progress-track{height:8px;overflow:hidden;margin-top:7px;border-radius:999px;background:#dbeafe}.gya-progress-track span{display:block;height:100%;background:linear-gradient(90deg,#f97316,#fb923c);transition:width .2s ease}.gya-error{background:#fef2f2;color:#b91c1c}.gya-result-heading{align-items:flex-start}.gya-result-actions{min-width:0;display:flex!important;align-items:center!important;justify-content:flex-end;flex-wrap:wrap;gap:8px!important}.gya-result-actions>b{color:#334155}.gya-result-actions>span{display:flex;gap:6px}.gya-result-actions button,.gya-pagination button{border:0;background:transparent;color:#2563eb;cursor:pointer}.gya-table-wrap{max-height:38vh;overflow:auto;border:1px solid #e2e8f0;border-radius:10px}table{width:100%;min-width:680px;border-collapse:collapse}th,td{max-width:360px;overflow:hidden;border-bottom:1px solid #f1f5f9;padding:9px;text-align:left;text-overflow:ellipsis;white-space:nowrap}th{position:sticky;top:0;z-index:1;background:#f8fafc;color:#475569}tbody tr:hover{background:#fff7ed}.gya-pagination{display:flex;align-items:center;justify-content:center;gap:10px;margin-top:9px}.gya-panel-footer{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:13px 20px;border-top:1px solid #e2e8f0;background:#fff;box-shadow:0 -8px 24px rgba(15,23,42,.04)}.gya-footer-hint{min-width:0;display:grid}.gya-footer-hint small{overflow:hidden;margin-top:2px;color:#64748b;text-overflow:ellipsis;white-space:nowrap}.gya-footer-actions{display:flex;flex:none;flex-wrap:wrap;justify-content:flex-end;gap:8px}.gya-primary,.gya-secondary,.gya-danger{border:0;border-radius:9px;padding:9px 14px;cursor:pointer}.gya-primary{background:#f97316;color:#fff;font-weight:700}.gya-secondary{background:#e2e8f0;color:#1e293b}.gya-danger{background:#dc2626;color:#fff;font-weight:700}button:disabled,input:disabled,select:disabled{opacity:.5;cursor:not-allowed}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid rgba(249,115,22,.22);outline-offset:2px}
-@media(max-width:820px){.gya-rule{grid-template-columns:20px 1fr 1.5fr}.gya-rule>*:nth-child(n+4){grid-column:auto}.gya-rule .gya-size{grid-column:2/4}.gya-defaults,.gya-scope{align-items:stretch;flex-direction:column}.gya-default-buttons{justify-content:flex-start}.gya-safe-note{align-self:flex-start}.gya-panel-footer{align-items:stretch;flex-direction:column}.gya-footer-actions{display:grid;grid-template-columns:repeat(2,1fr)}.gya-footer-actions button{width:100%}}
-@media(max-width:560px){.gya-mask{padding:8px}.gya-panel{width:100%;max-height:calc(100vh - 16px);border-radius:15px}.gya-panel-header,.gya-panel-body,.gya-panel-footer{padding-left:14px;padding-right:14px}.gya-title-icon{width:34px;height:34px}.gya-panel-header p,.gya-directory-chip,.gya-card-heading>small{display:none}.gya-rule{grid-template-columns:20px 1fr}.gya-rule>*:not(.gya-rule-enabled){grid-column:2}.gya-result-heading{flex-direction:column}.gya-result-actions{justify-content:flex-start!important}.gya-footer-actions{grid-template-columns:1fr}}
+@media(max-width:560px){.gya-rule-summary{align-items:flex-start;flex-direction:column;gap:3px}.gya-rule-summary-row{gap:8px;padding:10px}}button,input,select{font:inherit}h2{margin:0;font-size:20px}.gya-card{margin-top:12px;padding:15px;border:1px solid #e2e8f0;border-radius:14px;background:#fff;box-shadow:0 1px 2px rgba(15,23,42,.03)}.gya-card:first-child{margin-top:0}.gya-card-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}.gya-card-heading>div:first-child{display:flex;align-items:center;gap:9px}.gya-card-heading>small{color:#64748b}.gya-step{display:grid;width:24px;height:24px;place-items:center;border-radius:8px;background:#fff7ed;color:#c2410c;font-size:12px;font-weight:800}.gya-step.done{background:#ecfdf5;color:#047857}.gya-scope{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:11px 12px;border:1px solid #fed7aa;border-radius:10px;background:#fffaf5}.gya-scope>label{display:flex;align-items:flex-start;gap:9px}.gya-scope>label>span{display:grid}.gya-scope small{color:#9a3412;font-size:12px}.gya-safe-note{flex:none;border-radius:999px;background:#dcfce7;color:#166534;padding:5px 9px;font-size:12px;font-weight:700}.gya-add-rule{border:1px solid #fdba74;border-radius:9px;background:#fff7ed;color:#c2410c;padding:7px 11px;font-weight:700;cursor:pointer}.gya-rules{display:grid;gap:8px}.gya-rule{display:grid;grid-template-columns:20px 118px minmax(150px,1fr) 104px 110px 148px 44px;gap:8px;align-items:center;padding:9px;border:1px solid #e2e8f0;border-radius:10px;background:#f8fafc}.gya-rule input,.gya-rule select{box-sizing:border-box;min-width:0;border:1px solid #cbd5e1;border-radius:7px;background:#fff;padding:7px}.gya-rule-enabled{width:16px!important;height:16px;accent-color:#f97316}.gya-mini,.gya-size{white-space:nowrap;color:#475569;font-size:12px}.gya-mini input{margin-right:4px;accent-color:#f97316}.gya-size input{width:58px;padding:6px}.gya-danger-link{border:0;background:transparent;color:#dc2626;cursor:pointer}.gya-defaults{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px;padding:10px 12px;border:1px solid #e2e8f0;border-radius:10px;background:#fff}.gya-defaults>label{color:#475569;font-size:12px}.gya-default-buttons{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:7px}.gya-preset-message{margin:9px 0 0;border-radius:8px;background:#eff6ff;color:#1d4ed8;padding:8px 10px}.gya-progress,.gya-error{margin-top:12px;border-radius:10px;padding:11px 12px}.gya-progress{border:1px solid #bfdbfe;background:#eff6ff}.gya-progress-head{display:flex;justify-content:space-between;gap:12px;color:#1d4ed8;font-size:13px}.gya-progress-track{height:8px;overflow:hidden;margin-top:7px;border-radius:999px;background:#dbeafe}.gya-progress-track span{display:block;height:100%;background:linear-gradient(90deg,#f97316,#fb923c);transition:width .2s ease}.gya-error{background:#fef2f2;color:#b91c1c}.gya-result-heading{align-items:flex-start}.gya-result-actions{min-width:0;display:flex!important;align-items:center!important;justify-content:flex-end;flex-wrap:wrap;gap:8px!important}.gya-result-actions>b{color:#334155}.gya-result-actions>span{display:flex;gap:6px}.gya-result-actions button,.gya-pagination button{border:0;background:transparent;color:#2563eb;cursor:pointer}.gya-table-wrap{max-height:38vh;overflow:auto;border:1px solid #e2e8f0;border-radius:10px}table{width:100%;min-width:680px;border-collapse:collapse}th,td{max-width:360px;overflow:hidden;border-bottom:1px solid #f1f5f9;padding:9px;text-align:left;text-overflow:ellipsis;white-space:nowrap}th{position:sticky;top:0;z-index:1;background:#f8fafc;color:#475569}tbody tr:hover{background:#fff7ed}.gya-pagination{display:flex;align-items:center;justify-content:center;gap:10px;margin-top:9px}.gya-footer-hint{min-width:0;display:grid}.gya-footer-hint small{overflow:hidden;margin-top:2px;color:#64748b;text-overflow:ellipsis;white-space:nowrap}.gya-footer-actions{display:flex;flex:none;flex-wrap:wrap;justify-content:flex-end;gap:8px}.gya-primary,.gya-secondary,.gya-danger{border:0;border-radius:9px;padding:9px 14px;cursor:pointer}.gya-primary{background:#f97316;color:#fff;font-weight:700}.gya-secondary{background:#e2e8f0;color:#1e293b}.gya-danger{background:#dc2626;color:#fff;font-weight:700}button:disabled,input:disabled,select:disabled{opacity:.5;cursor:not-allowed}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid rgba(249,115,22,.22);outline-offset:2px}
+@media(max-width:820px){.gya-rule{grid-template-columns:20px 1fr 1.5fr}.gya-rule>*:nth-child(n+4){grid-column:auto}.gya-rule .gya-size{grid-column:2/4}.gya-defaults,.gya-scope{align-items:stretch;flex-direction:column}.gya-default-buttons{justify-content:flex-start}.gya-safe-note{align-self:flex-start}.gya-footer-actions{display:grid;grid-template-columns:repeat(2,1fr)}.gya-footer-actions button{width:100%}}
+@media(max-width:560px){.gya-card-heading>small{display:none}.gya-rule{grid-template-columns:20px 1fr}.gya-rule>*:not(.gya-rule-enabled){grid-column:2}.gya-result-heading{flex-direction:column}.gya-result-actions{justify-content:flex-start!important}.gya-footer-actions{grid-template-columns:1fr}}
 </style>

@@ -16,7 +16,9 @@ const page = vi.hoisted(() => {
 })
 
 const video = vi.hoisted(() => ({
+  getPlaybackSourceForCandidate: vi.fn(),
   getBestPlaybackSource: vi.fn(async (_file: unknown, _signal?: AbortSignal): Promise<{
+    candidates?: Array<{ kind: string, resource: { gcid: string, height?: number } }>
     url: string, resource: { gcid: string, isOrigin?: boolean, height?: number, mediaName?: string }
   }> => ({
     url: 'https://media.invalid/original.mkv?token=fixture',
@@ -79,6 +81,7 @@ vi.mock('@/services/guangyaApi', () => ({
 vi.mock('@/services/videoGuangyaApi', () => ({
   VideoGuangyaApi: class {
     getBestPlaybackSource = video.getBestPlaybackSource
+    getPlaybackSourceForCandidate = video.getPlaybackSourceForCandidate
     clearEphemeralUrls = video.clearEphemeralUrls
   },
 }))
@@ -215,6 +218,31 @@ describe('App video playback control', () => {
 
     await wrapper.get('.gya-notice__action').trigger('click')
     expect(playback.copyPlaybackAddress).toHaveBeenCalledWith('https://media.invalid/original.mkv?token=fixture')
+    wrapper.unmount()
+  })
+
+  it('launches once and re-signs a different quality only on demand', async () => {
+    settings.mode = 'potplayer'
+    const candidates = [{ kind: 'mp4', resource: { gcid: 'a', height: 1080 } }, { kind: 'hls', resource: { gcid: 'b', height: 720 } }]
+    video.getBestPlaybackSource.mockResolvedValueOnce({ ...candidates[0], candidates, url: 'https://media.invalid/first' })
+    video.getPlaybackSourceForCandidate.mockResolvedValue({ ...candidates[1], url: 'https://media.invalid/second' })
+    const wrapper = await mountWithSelection([item()])
+    await wrapper.get('[data-test="video-play-button"]').trigger('click')
+    await flushPromises()
+    expect(playback.launchPotPlayer).toHaveBeenCalledTimes(1)
+    const menu = wrapper.get('[data-test="video-playback-mode"]')
+    await menu.setValue('1')
+    await flushPromises()
+    expect(video.getPlaybackSourceForCandidate).toHaveBeenCalledWith(expect.anything(), candidates[1], expect.any(AbortSignal), true)
+    expect(playback.launchPotPlayer).toHaveBeenLastCalledWith('https://media.invalid/second')
+    await menu.setValue('refresh')
+    await flushPromises()
+    expect(video.getPlaybackSourceForCandidate).toHaveBeenCalledTimes(2)
+    expect(playback.launchPotPlayer).toHaveBeenCalledTimes(3)
+    page.state.directory = { id: 'next', name: 'next', path: [] }
+    page.state.listener?.()
+    await flushPromises()
+    expect(menu.find('option[value="refresh"]').exists()).toBe(false)
     wrapper.unmount()
   })
 

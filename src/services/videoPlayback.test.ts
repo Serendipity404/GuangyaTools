@@ -11,7 +11,7 @@ import {
 
 describe('video playback navigation', () => {
   it('builds the verified Guangya native-player route', () => {
-    expect(buildNativePlayerHash('1943693769423818806')).toBe('#/video/2/1943693769423818806')
+    expect(buildNativePlayerHash('1234567890123456789')).toBe('#/video/2/1234567890123456789')
     expect(() => buildNativePlayerHash('  ')).toThrow('视频文件 ID 无效')
 
     const target = { hash: '' }

@@ -131,6 +131,9 @@ export class VideoThumbnailController {
 
   private startGeneration(): void {
     if (this.terminal || this.active) return
+    // Trashed files only expose a native poster. Keep observing navigation
+    // without mounting galleries, resizing rows or refreshing the list.
+    if (/^#\/trash(?:[/?#]|$)/.test(this.targetWindow.location.hash)) return
     const root = new AbortController()
     const api = this.dependencies.apiFactory?.() ?? new VideoGuangyaApi()
     const scheduler = this.dependencies.schedulerFactory?.() ?? new VideoCoverScheduler(6)

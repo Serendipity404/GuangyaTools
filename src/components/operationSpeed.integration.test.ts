@@ -57,7 +57,7 @@ describe('operation speed propagation', () => {
     };
     const cleaner = mount(CleanerPanel, { props: { api: recordingApi, directory }, attachTo: document.body });
     await cleaner.findComponent(RequestSpeedControl).findAll('select')[0].setValue('fast');
-    const scanButton = [...document.body.querySelectorAll('button')].find((button) => button.textContent?.trim() === '预扫描');
+    const scanButton = [...document.body.querySelectorAll('button')].find((button) => button.textContent?.trim() === '扫描文件');
     scanButton?.click();
     await flushPromises();
     expect(capturedMode).toBe('fast');

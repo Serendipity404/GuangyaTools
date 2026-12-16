@@ -148,11 +148,9 @@ export async function resolveCloudLinks(
   if (urls.length === 0) return { resources: [], failures: [] };
   let completed = 0;
   const settled = await Promise.allSettled(urls.map(async (url) => {
-    const data = await api.resolveCloudLink(url, options);
-    return normalizeResolvedCloudResource(url, data);
-  }).map(async (promise) => {
     try {
-      return await promise;
+      const data = await api.resolveCloudLink(url, options);
+      return normalizeResolvedCloudResource(url, data);
     } finally {
       completed += 1;
       options.onProgress?.({

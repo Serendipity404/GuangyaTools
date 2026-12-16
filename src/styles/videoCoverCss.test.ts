@@ -9,9 +9,12 @@ describe('video cover full-width styles', () => {
     expect(css).toMatch(/:host\(\[data-layout="full"\]\) \.gyvc[\s\S]*?height:\s*144px/)
   })
 
-  it('fills each cell with a blurred background while containing the clear foreground', () => {
-    expect(css).toMatch(/\.gyvc__frame-background[\s\S]*?object-fit:\s*cover/)
-    expect(css).toMatch(/\.gyvc__frame-background[\s\S]*?filter:\s*blur\(/)
-    expect(css).toMatch(/\.gyvc__frame-foreground[\s\S]*?object-fit:\s*contain/)
+  it('centers a single sharp image that fills the entire cell', () => {
+    const image = css.match(/\.gyvc__frame-image\s*\{([^}]*)\}/)?.[1]
+    expect(image).toMatch(/object-fit:\s*cover/)
+    expect(image).toMatch(/object-position:\s*center/)
+    expect(image).toMatch(/width:\s*100%/)
+    expect(image).toMatch(/height:\s*100%/)
+    expect(css).not.toMatch(/\.gyvc__frame-background|filter:\s*blur\(/)
   })
 })

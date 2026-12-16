@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useDialogFocus } from '../composables/useDialogFocus';
 import '../styles/dialog.css';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { validateGuangyaName } from '../services/batchRename';
@@ -151,13 +152,15 @@ function confirm(): void {
   if (!creating.value) emit('select', currentFolder.value);
 }
 
+const panel = ref<HTMLElement>();
+useDialogFocus(panel);
 onMounted(() => { void loadPage(true); });
 onBeforeUnmount(() => requestController?.abort());
 </script>
 
 <template>
   <div class="gya-folder-mask gya-dialog-theme" @keydown.esc.prevent.stop="close" @mousedown.self="close">
-    <section class="gya-folder-panel" data-test="folder-picker" role="dialog" aria-modal="true" aria-label="选择保存文件夹">
+    <section ref="panel" tabindex="-1" class="gya-folder-panel" data-test="folder-picker" role="dialog" aria-modal="true" aria-label="选择保存文件夹">
       <header>
         <div>
           <h3>选择保存文件夹</h3>

@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import { createCleanupRule, loadCleanerDefaults, saveCleanerDefaults } from '../services/cleanerDefaults';
 import CleanerPanel from './CleanerPanel.vue';
-import panelSource from './CleanerPanel.vue?raw';
 import { FileType, type CleanupMatch, type DirectoryRef, type GuangyaItem } from '../types';
 import { __resetMonkeyStorage } from '../test/monkeyStub';
 
@@ -55,13 +54,13 @@ describe('CleanerPanel modal layout', () => {
     input.value = '.PNG jpg txt html PNG';
     input.dispatchEvent(new Event('input', { bubbles: true }));
     await flushPromises();
-    expect(button('预扫描').disabled).toBe(true);
+    expect(button('扫描文件').disabled).toBe(true);
     expect(button('保存为默认').disabled).toBe(true);
     button('添加规则').click();
     await flushPromises();
     expect(document.body.querySelectorAll('.gya-rule-summary-row')).toHaveLength(5);
-    expect(button('预扫描').disabled).toBe(false);
-    button('预扫描').click();
+    expect(button('扫描文件').disabled).toBe(false);
+    button('扫描文件').click();
     await flushPromises();
     expect(cleaner.scanCleanup).toHaveBeenLastCalledWith(expect.anything(), 'root', expect.arrayContaining([
       expect.objectContaining({ kind: 'suffix', pattern: 'png' }),
@@ -92,7 +91,7 @@ describe('CleanerPanel modal layout', () => {
     input.dispatchEvent(new Event('input', { bubbles: true }));
     await flushPromises();
     expect(document.body.querySelector('.gya-rule-list')?.textContent).toContain('后缀为 txt');
-    expect(button('预扫描').disabled).toBe(true);
+    expect(button('扫描文件').disabled).toBe(true);
     button('取消').click();
     await flushPromises();
     expect(document.body.querySelector('.gya-rule-list')?.textContent).not.toContain('后缀为 log');
@@ -116,27 +115,27 @@ describe('CleanerPanel modal layout', () => {
     cleaner.scanCleanup.mockResolvedValue([{ item: item('a', 'a.txt', 1), ruleIds: ['a'] }]);
     const wrapper = mount(CleanerPanel, { props: { api: {} as never, directory }, attachTo: document.body });
     await flushPromises();
-    button('预扫描').click();
+    button('扫描文件').click();
     await flushPromises();
     expect(document.body.querySelector('.gya-results-card')).toBeTruthy();
     const toggle = document.body.querySelector('.gya-rule-summary-row input') as HTMLInputElement;
     toggle.click();
     await flushPromises();
     expect(document.body.querySelector('.gya-results-card')).toBeNull();
-    expect(button('预扫描').disabled).toBe(true);
+    expect(button('扫描文件').disabled).toBe(true);
     expect(document.body.querySelector('.gya-panel-footer .gya-danger')).toBeNull();
     toggle.click();
     await flushPromises();
-    button('预扫描').click();
+    button('扫描文件').click();
     await flushPromises();
     (document.body.querySelector('.gya-scope input') as HTMLInputElement).click();
     await flushPromises();
     expect(document.body.querySelector('.gya-results-card')).toBeNull();
-    expect(document.body.textContent).toContain('请重新预扫描');
+    expect(document.body.textContent).toContain('请重新扫描');
     button('删除').click();
     await flushPromises();
     expect(document.body.querySelector('.gya-rule-list')?.textContent).toContain('还没有清理规则');
-    expect(button('预扫描').disabled).toBe(true);
+    expect(button('扫描文件').disabled).toBe(true);
     expect(button('保存为默认').disabled).toBe(true);
     wrapper.unmount();
   });
@@ -148,7 +147,7 @@ describe('CleanerPanel modal layout', () => {
       props: { api: { listAllChildren: async () => [candidate] } as never, directory }, attachTo: document.body,
     });
     await flushPromises();
-    button('预扫描').click();
+    button('扫描文件').click();
     await flushPromises();
     (document.body.querySelector('.gya-rule-summary') as HTMLButtonElement).click();
     await flushPromises();
@@ -160,7 +159,7 @@ describe('CleanerPanel modal layout', () => {
     button('保存修改').click();
     await flushPromises();
     expect(document.body.querySelector('.gya-results-card')).toBeNull();
-    button('预扫描').click();
+    button('扫描文件').click();
     await flushPromises();
     button('将选中项移入回收站').click();
     await flushPromises();
@@ -179,19 +178,19 @@ describe('CleanerPanel modal layout', () => {
       props: { api: {} as never, directory }, attachTo: document.body,
       global: { stubs: { RequestSpeedControl: true, ConfirmDialog: true } },
     });
-    button('预扫描').click();
+    button('扫描文件').click();
     await flushPromises();
     expect(button('将选中项移入回收站').disabled).toBe(false);
 
     cleaner.scanCleanup.mockRejectedValueOnce(new Error('读取失败，请重试'));
-    button('重新预扫描').click();
+    button('重新扫描').click();
     await flushPromises();
     expect(document.body.textContent).toContain('读取失败，请重试');
     expect(document.body.querySelector('.gya-results-card')).toBeNull();
     expect(document.body.textContent).not.toContain('扫描完成，命中 1 项');
 
     cleaner.scanCleanup.mockResolvedValueOnce([]);
-    button('预扫描').click();
+    button('扫描文件').click();
     await flushPromises();
     expect(document.body.textContent).toContain('没有符合当前规则的项目');
     expect(document.body.querySelector('.gya-panel-footer .gya-danger')).toBeNull();
@@ -217,7 +216,7 @@ describe('CleanerPanel modal layout', () => {
     settings.open = false;
     await flushPromises();
     expect(document.body.querySelector('.gya-rule-list')?.textContent).toContain('后缀为 log');
-    button('预扫描').click();
+    button('扫描文件').click();
     await flushPromises();
     expect(pattern.disabled).toBe(true);
     button('取消后续操作').click();
@@ -228,7 +227,7 @@ describe('CleanerPanel modal layout', () => {
     expect(document.body.querySelector('.gya-results-card')).toBeNull();
     wrapper.unmount();
   });
-  it('renders as a centered, height-bounded dialog with fixed structural regions', () => {
+  it('renders the shared drawer with fixed structural regions', () => {
     const wrapper = mount(CleanerPanel, {
       props: { api: {} as never, directory },
       attachTo: document.body,
@@ -241,9 +240,7 @@ describe('CleanerPanel modal layout', () => {
     expect(document.body.querySelector('.gya-panel-header')).toBeTruthy();
     expect(document.body.querySelector('.gya-panel-body')).toBeTruthy();
     expect(document.body.querySelector('.gya-panel-footer')).toBeTruthy();
-    expect(panelSource).toContain('display:grid;place-items:center');
-    expect(panelSource).toContain('max-height:min(900px,calc(100vh - 40px))');
-    expect(panelSource).not.toContain('display:flex;justify-content:flex-end');
+    expect(dialog?.closest('.gya-drawer-mask')).toBeTruthy();
     wrapper.unmount();
   });
 
@@ -258,7 +255,7 @@ describe('CleanerPanel modal layout', () => {
       global: { stubs: { RequestSpeedControl: true, ConfirmDialog: true } },
     });
 
-    button('预扫描').click();
+    button('扫描文件').click();
     await flushPromises();
 
     expect(cleaner.scanCleanup).toHaveBeenCalledOnce();

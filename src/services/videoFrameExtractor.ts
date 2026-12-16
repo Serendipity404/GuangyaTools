@@ -1,3 +1,5 @@
+import { extractionStrategy } from './videoExtractionStrategy'
+import { extractIndexedFrames } from './aviFrameExtractor'
 import Hls from 'hls.js'
 import type { CoverDiagnostic } from '@/services/videoCoverDiagnostics'
 import {
@@ -64,8 +66,12 @@ export function calculateCoverTimes(duration: number, coverCount = COVER_COUNT):
   const minTime = offset
   const maxTime = duration - offset
   const range = maxTime - minTime
-  return Array.from({ length: coverCount }, (_, index) =>
-    Math.floor(minTime + (range / coverCount) * index))
+  // Keep existing whole-second cache keys unless rounding would collapse adjacent slots.
+  const step = range / coverCount
+  return Array.from({ length: coverCount }, (_, index) => {
+    const time = minTime + step * index
+    return step < 1 ? time : Math.floor(time)
+  })
 }
 
 export function calculateFrameSize(width: number, height: number, maxEdge = MAX_FRAME_EDGE): { width: number, height: number } {
@@ -157,6 +163,10 @@ function createFrameEncoder(width: number, height: number): FrameEncoder {
 }
 
 export interface ExtractFrameOptions {
+  rangeBudget?: { requests: number, reserved: number }
+  /** A true return transfers ownership after a successful first capture. */
+  retainSession?: (session: MediaFrameExtractionSession) => boolean
+  usedPositions?: number[]
   source: PlaybackSource
   durationHint: number | undefined
   signal: AbortSignal | undefined
@@ -336,16 +346,19 @@ async function extractWithMediaElement(options: ExtractFrameOptions): Promise<Co
     ...options,
     ...(initialTime !== undefined ? { initialTime } : {}),
   })
+  let retained = false
   try {
     const initial = await session.publishInitial(options.onFrame)
     const rest = await session.extractTimes(
       requestedTimes ? remainingTimes : calculateCoverTimes(session.duration),
       async (frame: CoverFrame, index: number) => options.onFrame?.(frame, index + initial.length),
     )
+    if (initial.length && !remainingTimes.length && !options.signal?.aborted)
+      retained = options.retainSession?.(session) ?? false
     return [...initial, ...rest]
   }
   finally {
-    session.close()
+    if (!retained) session.close()
   }
 }
 
@@ -369,17 +382,13 @@ const DEFAULT_EXTRACTION_STRATEGIES: FrameExtractionStrategies = {
   extractMedia: extractWithMediaElement,
 }
 
-function isSegmentFastPathSource(source: PlaybackSource): boolean {
-  const codec = source.resource.info?.videoCodec?.trim().toLowerCase().replace(/[._\s-]/g, '') ?? ''
-  return /^(?:h?264|avc|avc1|h?265|hevc|hev1|hvc1)/.test(codec)
-}
-
 export async function extractVideoFramesWithStrategies(
   options: ExtractFrameOptions,
   strategies: FrameExtractionStrategies,
 ): Promise<CoverFrame[]> {
-  if (options.source.kind !== 'hls' || !isSegmentFastPathSource(options.source)
-    || !strategies.isHlsFastPathSupported())
+  const strategy = extractionStrategy(options.source, strategies.isHlsFastPathSupported)
+  if (strategy === 'indexed') return extractIndexedFrames(options)
+  if (strategy === 'media')
     return strategies.extractMedia(options)
 
   const requestedTimes = options.requestedTimes

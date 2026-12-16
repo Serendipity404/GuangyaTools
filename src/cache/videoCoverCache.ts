@@ -82,7 +82,8 @@ export class VideoCoverCache {
       const results = await Promise.all(keys.map(async (key) => {
         const stored = await requestResult(store.get(key)) as StoredCoverFrame | undefined
         if (!stored) return undefined
-        return { blob: stored.blob, width: stored.width, height: stored.height, seekTime: stored.seekTime }
+        const { key: _key, createdAt: _createdAt, ...frame } = stored
+        return frame
       }))
       if (signal?.aborted) throw signal.reason ?? new DOMException('操作已取消', 'AbortError')
       return results

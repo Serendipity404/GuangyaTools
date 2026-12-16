@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useDialogFocus } from '../composables/useDialogFocus';
 import '../styles/dialog.css';
 import { nextTick, ref, useId, watch } from 'vue';
 import type { ConfirmationOptions } from '../composables/useConfirmation';
@@ -9,6 +10,8 @@ const emit = defineEmits<{ confirm: []; cancel: [] }>();
 const dialogId = `gya-confirm-${useId()}`;
 const titleId = `${dialogId}-title`;
 const messageId = `${dialogId}-message`;
+const panel = ref<HTMLElement>();
+useDialogFocus(panel);
 const cancelButton = ref<HTMLButtonElement | null>(null);
 
 watch(() => props.options, async (options) => {
@@ -28,7 +31,7 @@ watch(() => props.options, async (options) => {
         @keydown.esc.prevent.stop="emit('cancel')"
       >
         <section
-          class="gya-confirm-dialog"
+          ref="panel" tabindex="-1" class="gya-confirm-dialog"
           :class="{ 'is-danger': options.danger }"
           role="alertdialog"
           aria-modal="true"

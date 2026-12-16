@@ -16,6 +16,10 @@ describe('calculateCoverTimes', () => {
     expect(calculateCoverTimes(100)).toEqual([20, 32, 44, 56, 68])
   })
 
+  it('keeps distinct slots when media metadata reports a short duration', () => {
+    expect(new Set(calculateCoverTimes(2).map(time => Math.round(time * 1000))).size).toBe(5)
+  })
+
   it('rejects invalid durations', () => {
     expect(calculateCoverTimes(0)).toEqual([])
     expect(calculateCoverTimes(Number.NaN)).toEqual([])
@@ -48,7 +52,7 @@ describe('calculateFrameSize', () => {
 })
 
 describe('media frame extraction session', () => {
-  it('loads metadata once, extracts batches progressively, and cleans up exactly once', async () => {
+  it.each([100, undefined])('loads metadata once and extracts batches with duration hint %s', async (durationHint) => {
     const originalCreateElement = document.createElement.bind(document)
     let video: HTMLVideoElement | undefined
     const createElement = vi.spyOn(document, 'createElement').mockImplementation((tagName, options) => {
@@ -69,8 +73,8 @@ describe('media frame extraction session', () => {
       }
       return element
     })
-    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause')
-    const load = vi.spyOn(HTMLMediaElement.prototype, 'load')
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockClear()
+    const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockClear()
     const drawImage = vi.fn()
     const convertToBlob = vi.fn(async () => new Blob(['frame'], { type: 'image/webp' }))
     vi.stubGlobal('OffscreenCanvas', class {
@@ -82,10 +86,11 @@ describe('media frame extraction session', () => {
 
     const session = await createMediaFrameExtractionSession({
       source: { ...hlsSource, kind: 'mp4', url: 'https://media.invalid/video.mp4' },
-      durationHint: 100,
+      durationHint,
       signal: undefined,
       initialTime: 20,
     })
+    expect(session.duration).toBe(100)
     await session.publishInitial(published)
     await session.extractTimes([32, 44], published)
     session.close()

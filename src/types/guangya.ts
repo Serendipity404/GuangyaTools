@@ -30,13 +30,18 @@ export interface VideoResource {
 }
 
 export interface VideoDetail {
+  fileSize?: number
   file: VideoFileRecord
   resources: VideoResource[]
 }
 
 export type PlaybackSourceKind = 'mp4' | 'hls'
 
+export type LegacyExtraction = 'avi' | 'flv' | 'asf' | 'rm'
+
 export interface PlaybackCandidate {
+  fileSize?: number
+  extraction?: LegacyExtraction
   resource: VideoResource
   kind: PlaybackSourceKind
   duration?: number
@@ -45,6 +50,8 @@ export interface PlaybackCandidate {
 }
 
 export interface PlaybackSource {
+  fileSize?: number
+  extraction?: LegacyExtraction
   url: string
   resource: VideoResource
   kind: PlaybackSourceKind
@@ -53,6 +60,7 @@ export interface PlaybackSource {
 }
 
 export interface CoverFrame {
+  packetPosition?: number
   blob: Blob
   width: number
   height: number

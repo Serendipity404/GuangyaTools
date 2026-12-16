@@ -1,3 +1,4 @@
+import { VIDEO_EXTENSIONS } from './videoFormats'
 import type { VideoFileRecord } from '@/types/guangya'
 
 const LIST_ROW_SELECTOR = '[data-ui="file-list-table"][data-slot="row"][role="listitem"]'
@@ -17,7 +18,6 @@ const EXCLUDED_SELECTOR = [
   '[contenteditable="true"]',
   '[data-guangya-video-covers]',
 ].join(',')
-const VIDEO_EXTENSIONS = new Set(['mp4', 'mkv', 'mov', 'avi', 'flv', 'webm', 'm4v', 'ts', 'mts', 'm2ts', 'wmv', 'asf'])
 
 export type DirectPlaybackTarget =
   | { kind: 'ignored' }

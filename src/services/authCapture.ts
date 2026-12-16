@@ -1,3 +1,4 @@
+import { VIDEO_EXTENSIONS } from './videoFormats'
 import { unsafeWindow } from '$'
 import { GUANGYA_API_ORIGIN, type JsonResponse, type RequestBody, type VideoFileRecord } from '@/types/guangya'
 
@@ -16,7 +17,6 @@ const LIST_PATHS = [
 ] as const
 
 const PRIVATE_HEADER_ALLOWLIST = new Set(['authorization', 'dt', 'did', 'smid'])
-const VIDEO_EXTENSIONS = new Set(['mp4', 'mkv', 'mov', 'avi', 'flv', 'webm', 'm4v', 'ts', 'mts', 'm2ts', 'wmv', 'asf'])
 const FILE_LIST_HISTORY_LIMIT = 8
 
 export class BridgeUnavailableError extends Error {
@@ -109,7 +109,7 @@ function isVideoItem(item: Record<string, unknown>, fileName: string): boolean {
   if (fileType === 2)
     return true
   const ext = (toStringValue(firstValue(item, ['ext', 'extension'])) ?? fileName.split('.').pop() ?? '').toLowerCase()
-  return VIDEO_EXTENSIONS.has(ext)
+  return VIDEO_EXTENSIONS.has(ext.replace(/^\./, '')) || VIDEO_EXTENSIONS.has(fileName.split('.').pop()?.toLowerCase() ?? '')
 }
 
 export function normalizeVideoFile(item: unknown): VideoFileRecord | undefined {

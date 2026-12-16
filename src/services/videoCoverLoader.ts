@@ -1,5 +1,7 @@
+import { LegacyVideoError } from './softwareVideoDecoder'
 import { VideoGuangyaApiError, sourceIdentityFromRecord, type VideoGuangyaApi } from '@/services/videoGuangyaApi'
 import {
+  type MediaFrameExtractionSession,
   VideoFrameError,
   calculateCoverTimes,
   extractVideoFrames,
@@ -24,6 +26,33 @@ export class VideoCoverDeadlineError extends VideoFrameError {
     super('生成缩略图超过总时限')
     this.name = 'VideoCoverDeadlineError'
   }
+}
+
+export function coverFailure(error: unknown): { reason: string, message: string } {
+  if (error instanceof LegacyVideoError) {
+    const messages: Record<string, string> = {
+      range: '服务器不支持分段读取', budget: '已达预览读取上限', component: '浏览器无法加载解码组件',
+      format: '无法识别视频格式或编码', decoder: '未能解码关键帧', signature: '播放地址已失效，请重试',
+      network: '视频分段下载失败', timeout: '视频解码超时',
+    }
+    return { reason: error.reason, message: messages[error.reason] ?? '生成缩略图失败' }
+  }
+  if (error instanceof VideoGuangyaApiError) {
+    if (error.code === 'AUTH') return { reason: 'auth', message: '登录已失效，请重新登录' }
+    if (error.code === 'NO_RESOURCE' && /不支持/.test(error.message)) return { reason: 'decode', message: '暂不支持该视频编码或封装格式' }
+    if (error.code === 'NO_RESOURCE' || error.code === 'NOT_FOUND') return { reason: 'no-resource', message: '暂无视频资源' }
+    if (error.code === 'URL') return { reason: 'signature', message: '播放地址失效，请重试' }
+  }
+  if (error instanceof VideoCoverDeadlineError) return { reason: 'deadline', message: error.message }
+  const message = error instanceof Error ? error.message : ''
+  if (/超时|timeout/i.test(message)) return { reason: 'timeout', message: '视频加载超时' }
+  if (/不支持|解码|编码|封装/.test(message)) return { reason: 'decode', message: '暂不支持该视频编码或封装格式' }
+  if (/下载|网络/.test(message) || error instanceof VideoGuangyaApiError) return { reason: 'network', message: '视频下载失败，请重试' }
+  return { reason: 'frame', message: '未能读取视频画面' }
+}
+
+interface CoverRetry {
+  frames: readonly CoverFrame[]
 }
 
 function frameKey(seekTime: number): number { return Math.round(seekTime * 1000) }
@@ -61,6 +90,11 @@ function extractionPriority(
   return () => (visibility() === 'visible' ? 2 : 0) + (firstFrame ? 1 : 0)
 }
 
+// Bound idle media buffers separately from the scheduler's active task limit.
+const pendingMedia = new Set<MediaFrameExtractionSession>()
+const MAX_PENDING_MEDIA = 2
+const MEDIA_HANDOFF_MS = 350
+
 export class VideoCoverLoader {
   private readonly unsupportedCapabilities = new Set<string>()
 
@@ -77,6 +111,7 @@ export class VideoCoverLoader {
     signal?: AbortSignal,
     onFrame?: VideoCoverFrameListener,
     visibility: VideoCoverVisibilityProvider = () => 'visible',
+    retry?: CoverRetry,
   ): Promise<CoverFrame[]> {
     const { trace, bypassCache } = createCoverDiagnostics()
     trace('load-start', { mode: bypassCache ? 'cache-bypass' : 'normal' })
@@ -89,11 +124,11 @@ export class VideoCoverLoader {
     }, this.deadlineMs)
     const combined = combineSignals([this.rootSignal, signal, deadlineController.signal])
 
-    return this.loadFrames(file, combined.signal, onFrame, visibility, trace, bypassCache).then(frames => {
+    return this.loadFrames(file, combined.signal, onFrame, visibility, trace, bypassCache, retry).then(frames => {
       trace('load-complete', { frames: frames.length })
       return frames
     }).catch((error: unknown) => {
-      trace('load-failed', { reason: deadlineReached ? 'deadline' : combined.signal.aborted ? 'cancelled' : 'error' })
+      trace('load-failed', { reason: deadlineReached ? 'deadline' : combined.signal.aborted ? 'cancelled' : coverFailure(error).reason })
       if (deadlineReached) throw new VideoCoverDeadlineError()
       throw error
     }).finally(() => {
@@ -109,6 +144,7 @@ export class VideoCoverLoader {
     visibility: VideoCoverVisibilityProvider,
     trace: CoverDiagnostic,
     bypassCache: boolean,
+    retry?: CoverRetry,
   ): Promise<CoverFrame[]> {
     const cache: VideoCoverCacheStore = bypassCache ? {
       getMany: async (_identity, times) => times.map(() => undefined),
@@ -146,6 +182,12 @@ export class VideoCoverLoader {
     const duration = firstCandidate.duration ?? file.duration
     const expectedTimes = duration ? calculateCoverTimes(duration) : []
     const framesByTime = new Map<number, CoverFrame>()
+    for (const frame of retry?.frames ?? []) {
+      const slot = expectedTimes.findIndex(time => frameKey(time) === frameKey(frame.seekTime))
+      if (slot < 0) continue
+      framesByTime.set(frameKey(frame.seekTime), frame)
+      onFrame?.(frame, slot, expectedTimes.length)
+    }
     const pendingWrites: CoverFrame[] = []
     let writeTimer: ReturnType<typeof setTimeout> | undefined
     const flushWrites = (): void => {
@@ -189,48 +231,57 @@ export class VideoCoverLoader {
           onFrame?.(frame, index, expectedTimes.length)
         })
         trace('cache', { cacheHit: cached.every(Boolean), frames: cached.filter(Boolean).length })
-        if (cached.every((frame): frame is CoverFrame => frame !== undefined)) return cached
+        if (framesByTime.size === expectedTimes.length) return expectedTimes.map(time => framesByTime.get(frameKey(time))!)
       }
 
       const missingTimes = (): number[] | undefined => expectedTimes.length
         ? expectedTimes.filter(time => !framesByTime.has(frameKey(time))) : undefined
       const completeFrames = (): CoverFrame[] => expectedTimes
         .map(time => framesByTime.get(frameKey(time))).filter((frame): frame is CoverFrame => Boolean(frame))
+      const rangeBudget = { requests: 0, reserved: 0 }
       const extractMissingFrames = async (source: PlaybackSource): Promise<void> => {
         trace('queued', { width: source.resource.width, height: source.resource.height, mode: source.kind })
         const times = missingTimes()
-        if (source.kind !== 'hls' && times && times.length > 1) {
+        if (!source.extraction && source.kind !== 'hls' && times && times.length > 1) {
           const [firstTime, ...fillTimes] = times
-          await this.scheduler.run(
-            operationSignal,
-            async () => {
+          let held: MediaFrameExtractionSession | undefined
+          let expiry: ReturnType<typeof setTimeout> | undefined
+          const release = () => {
+            clearTimeout(expiry)
+            if (!held) return
+            pendingMedia.delete(held)
+            held.close()
+            held = undefined
+          }
+          const options = { source, durationHint: source.duration ?? duration, signal: operationSignal, trace, onFrame: publishFrame }
+          try {
+            await this.scheduler.run(operationSignal, async () => {
               trace('extract-start', { mode: 'first' })
               await extractVideoFrames({
-                source,
-                durationHint: source.duration ?? duration,
-                signal: operationSignal,
-                trace,
+                ...options,
                 requestedTimes: [firstTime!],
-                onFrame: publishFrame,
+                retainSession(session) {
+                  if (pendingMedia.size >= MAX_PENDING_MEDIA || operationSignal.aborted) return false
+                  held = session
+                  pendingMedia.add(session)
+                  expiry = setTimeout(release, MEDIA_HANDOFF_MS)
+                  return true
+                },
               })
-            },
-            extractionPriority(visibility, true),
-          )
-          await this.scheduler.run(
-            operationSignal,
-            async () => {
+            }, extractionPriority(visibility, true))
+            await this.scheduler.run(operationSignal, async () => {
               trace('extract-start', { mode: 'fill' })
-              await extractVideoFrames({
-                source,
-                durationHint: source.duration ?? duration,
-                signal: operationSignal,
-                trace,
-                requestedTimes: fillTimes,
-                onFrame: publishFrame,
-              })
-            },
-            extractionPriority(visibility, false),
-          )
+              if (held) {
+                clearTimeout(expiry)
+                pendingMedia.delete(held)
+                await held.extractTimes(fillTimes, publishFrame)
+              }
+              else {
+                await extractVideoFrames({ ...options, requestedTimes: fillTimes })
+              }
+            }, extractionPriority(visibility, false))
+          }
+          finally { release() }
           return
         }
         await this.scheduler.run(
@@ -243,6 +294,7 @@ export class VideoCoverLoader {
               signal: operationSignal,
               trace,
               ...(times ? { requestedTimes: times } : {}),
+              ...(source.extraction ? { rangeBudget, usedPositions: [...framesByTime.values()].flatMap(f => f.packetPosition === undefined ? [] : [f.packetPosition]) } : {}),
               onFrame: publishFrame,
             })
           },
@@ -251,7 +303,7 @@ export class VideoCoverLoader {
       }
 
       const remembered = candidates.filter(candidate => !this.unsupportedCapabilities.has(candidate.capabilityKey))
-      const ordered = remembered.length ? remembered : candidates
+      const ordered = retry || !remembered.length ? candidates : [...remembered, ...candidates.filter(candidate => this.unsupportedCapabilities.has(candidate.capabilityKey))]
       // Start the top candidate's signed-source fetch before the scheduler slot
       // so its network round trip overlaps the queue. The extraction loop below
       // consumes this same resolved source as its first attempt; on failure it
@@ -261,7 +313,7 @@ export class VideoCoverLoader {
       const topCandidate = ordered[0]
       trace('source-start')
       const prefetchedSource = topCandidate
-        ? this.api.getPlaybackSourceForCandidate(file, topCandidate, operationSignal, false)
+        ? this.api.getPlaybackSourceForCandidate(file, topCandidate, operationSignal, Boolean(retry))
             .then((source) => {
               trace('source-end')
               if (source.kind === 'hls')
@@ -277,7 +329,7 @@ export class VideoCoverLoader {
           try {
             const source = prefetchedSource && candidateIndex === 0 && attempt === 0
               ? await prefetchedSource
-              : await this.api.getPlaybackSourceForCandidate(file, candidate, operationSignal, attempt > 0)
+              : await this.api.getPlaybackSourceForCandidate(file, candidate, operationSignal, Boolean(retry) || attempt > 0)
             if (!source) {
               // The prefetch failed before producing a source; retry once through
               // the normal path with a forced re-sign.
@@ -292,8 +344,10 @@ export class VideoCoverLoader {
           }
           catch (error) {
             if (isAbortError(error) || operationSignal.aborted) throw error
+            if (attempt === 0 && error instanceof LegacyVideoError && error.reason === 'signature') continue
             if (!isCandidateFailure(error)) throw error
             lastError = error
+            trace('candidate-failed', { mode: candidate.kind, reason: coverFailure(error).reason })
             if (attempt === 0 && error instanceof VideoGuangyaApiError && ['URL', 'AUTH', 'NETWORK'].includes(error.code)) continue
             if (isDeterministicCapabilityFailure(error)) this.unsupportedCapabilities.add(candidate.capabilityKey)
             break
@@ -304,9 +358,10 @@ export class VideoCoverLoader {
         const complete = completeFrames()
         if (expectedTimes.length && complete.length === expectedTimes.length) return complete
       }
-      if (lastError) throw lastError
       const partial = [...framesByTime.values()].sort((a, b) => a.seekTime - b.seekTime)
+      // The frame listener already received each frame with its original slot.
       if (partial.length) return partial
+      if (lastError) throw lastError
       throw new VideoFrameError('暂不支持该视频编码或封装格式')
     }
     finally {

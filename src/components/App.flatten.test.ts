@@ -127,6 +127,7 @@ function flattenButton(wrapper: ReturnType<typeof mount>) {
 
 async function openFlatten(wrapper: ReturnType<typeof mount>) {
   await flushPromises()
+  await wrapper.get('.gya-more').trigger('click')
   await flattenButton(wrapper).trigger('click')
   await flushPromises()
 }
@@ -151,7 +152,7 @@ describe('App batch rename entry without a selection', () => {
     ]
     const wrapper = mount(App, { global })
 
-    expect(batchRenameButton(wrapper).text()).toContain('当前目录')
+    expect(wrapper.get('.gya-scope').text()).toBe('当前目录')
     expect(batchRenameButton(wrapper).attributes('disabled')).toBeUndefined()
 
     await openBatchRename(wrapper)
@@ -207,7 +208,7 @@ describe('App flatten entry without a selection', () => {
     ]
     const wrapper = mount(App, { global })
 
-    expect(flattenButton(wrapper).text()).toContain('当前目录')
+    expect(wrapper.get('.gya-scope').text()).toBe('当前目录')
     expect(flattenButton(wrapper).attributes('disabled')).toBeUndefined()
 
     await openFlatten(wrapper)
@@ -273,9 +274,8 @@ describe('App flatten entry without a selection', () => {
     const wrapper = mount(App, { global })
     await flushPromises()
 
-    expect(flattenButton(wrapper).text()).toContain('(2)')
-    const renameButton = wrapper.findAll('button').find((entry) => entry.text().includes('批量重命名'))!
-    expect(renameButton.text()).toContain('(4)')
+    expect(wrapper.get('.gya-scope').text()).toBe('已选 4 项 · 2 个目录')
+    const renameButton = batchRenameButton(wrapper)
     await renameButton.trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-test="batch-rename-panel"]').text()).toBe('4|false')
@@ -293,9 +293,7 @@ describe('App flatten entry without a selection', () => {
     const wrapper = mount(App, { global })
     await flushPromises()
 
-    expect(flattenButton(wrapper).text()).toContain('(1)')
-    const renameButton = wrapper.findAll('button').find((entry) => entry.text().includes('批量重命名'))!
-    expect(renameButton.text()).toContain('(3)')
+    expect(wrapper.get('.gya-scope').text()).toBe('已选 3 项 · 1 个目录')
     wrapper.unmount()
   })
 
@@ -318,8 +316,7 @@ describe('App flatten entry without a selection', () => {
       { fileId: 'file', fileName: 'file.txt', resType: 1 },
     ])
     await flushPromises()
-    expect(flattenButton(wrapper).text()).toContain('(1)')
-    expect(wrapper.findAll('button').find((entry) => entry.text().includes('批量重命名'))!.text()).toContain('(2)')
+    expect(wrapper.get('.gya-scope').text()).toBe('已选 2 项 · 1 个目录')
     wrapper.unmount()
   })
 
@@ -336,7 +333,7 @@ describe('App flatten entry without a selection', () => {
     const wrapper = mount(App, { global })
     await flushPromises()
 
-    const failedRename = wrapper.findAll('button').find((entry) => entry.text().includes('批量重命名'))!
+    const failedRename = wrapper.get('.gya-retry')
     expect(failedRename.text()).toContain('重新读取选择')
     expect(failedRename.attributes('disabled')).toBeUndefined()
     expect(wrapper.get('.gya-notice').text()).toContain('列表读取失败')
@@ -344,8 +341,7 @@ describe('App flatten entry without a selection', () => {
     await failedRename.trigger('click')
     await flushPromises()
     expect(pageAdapter.resolveSelectedItems).toHaveBeenCalledTimes(2)
-    expect(wrapper.findAll('button').find((entry) => entry.text().includes('批量重命名'))!.text()).toContain('(2)')
-    expect(flattenButton(wrapper).text()).toContain('(1)')
+    expect(wrapper.get('.gya-scope').text()).toBe('已选 2 项 · 1 个目录')
     wrapper.unmount()
   })
 
@@ -375,8 +371,7 @@ describe('App flatten entry without a selection', () => {
     resolveOld([{ fileId: 'old', fileName: 'old', resType: 1 }])
     await flushPromises()
 
-    expect(flattenButton(wrapper).text()).toContain('(2)')
-    expect(wrapper.findAll('button').find((entry) => entry.text().includes('批量重命名'))!.text()).toContain('(4)')
+    expect(wrapper.get('.gya-scope').text()).toBe('已选 4 项 · 2 个目录')
     wrapper.unmount()
   })
 })

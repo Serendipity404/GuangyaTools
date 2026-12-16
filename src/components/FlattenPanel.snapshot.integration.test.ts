@@ -67,14 +67,14 @@ describe('FlattenPanel snapshot timing', () => {
       await flushPromises();
     };
 
-    await clickButton('预检查');
+    await clickButton('预览移动');
     expect(walkCalls).toBe(1);
     await clickButton('开始解散');
     expect(walkCalls).toBe(1);
     await clickButton('复核并开始处理');
     expect(walkCalls).toBe(2);
     expect(mutationCalls).toBe(0);
-    expect(document.body.textContent).toContain('预检查后发生变化');
+    expect(document.body.textContent).toContain('预览后发生变化');
     wrapper.unmount();
   });
 
@@ -135,7 +135,7 @@ describe('FlattenPanel snapshot timing', () => {
     (Array.from(document.body.querySelectorAll('button')).find((button) => button.textContent?.trim() === '复核并开始处理') as HTMLButtonElement).click();
     await flushPromises();
     expect(writes).toBe(0);
-    expect(document.body.textContent).toContain('当前目标目录在预检查后发生变化');
+    expect(document.body.textContent).toContain('当前目标目录在预览后发生变化');
     expect(document.body.querySelector('[data-test="flatten-execute"]')).toBeNull();
     wrapper.unmount();
   });

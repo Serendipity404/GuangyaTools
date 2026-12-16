@@ -33,7 +33,8 @@ vi.mock('@/services/videoFrameExtractor', async () => {
 
 import { VideoFrameDownloadError, VideoFrameError } from '@/services/videoFrameExtractor'
 import { VideoGuangyaApiError } from '@/services/videoGuangyaApi'
-import { VideoCoverDeadlineError, VideoCoverLoader } from './videoCoverLoader'
+import { coverFailure, VideoCoverDeadlineError, VideoCoverLoader } from './videoCoverLoader'
+import { LegacyVideoError } from './softwareVideoDecoder'
 
 function frame(seekTime: number): CoverFrame {
   return {
@@ -98,6 +99,45 @@ beforeEach(() => {
 })
 
 describe('VideoCoverLoader progressive cache recovery', () => {
+  it.each(['budget', 'range', 'decoder', 'format', 'component', 'signature', 'timeout'])('reports %s without exposing a URL', reason => {
+    expect(coverFailure(new LegacyVideoError(reason))).toMatchObject({ reason, message: expect.stringMatching(/[\u4e00-\u9fff]/) })
+  })
+
+  it('batches uncached AVI slots in one job and excludes cached packet offsets', async () => {
+    const avi = candidate('original', 'mp4', 'h264:avi')
+    avi.extraction = 'avi'
+    const fixture = fakeApi([avi])
+    fixture.getPlaybackSourceForCandidate.mockResolvedValue({ ...sourceFor(avi), extraction: 'avi' })
+    mocks.getMany.mockResolvedValue([{ ...frame(20), packetPosition: 1001 }, undefined, undefined, undefined, undefined])
+    mocks.extractVideoFrames.mockImplementation(async options => {
+      expect(options.requestedTimes).toEqual([32, 44, 56, 68])
+      expect(options.usedPositions).toEqual([1001])
+      for (const time of options.requestedTimes) await options.onFrame(frame(time))
+    })
+    const frames = await new VideoCoverLoader(fixture.api).load({ fileId: 'test', fileName: 'sample.avi' })
+    expect(frames).toHaveLength(5)
+    expect(mocks.extractVideoFrames).toHaveBeenCalledOnce()
+  })
+
+  it.each([100, undefined])('publishes MP4 original slots in order with duration %s', async duration => {
+    const original = candidate('origin', 'mp4', 'unknown:unknown')
+    original.resource = { gcid: 'origin', isOrigin: true }
+    if (!duration) delete original.duration
+    mocks.getMany.mockResolvedValue(Array(5).fill(undefined))
+    mocks.extractVideoFrames.mockImplementation(async options => {
+      expect(options.durationHint).toBe(duration)
+      const times = options.requestedTimes ?? [20, 32, 44, 56, 68]
+      for (const time of times) await options.onFrame(frame(time))
+      return times.map(frame)
+    })
+    const { api } = fakeApi([original])
+    const listener = vi.fn()
+    const frames = await new VideoCoverLoader(api).load({ fileId: 'test', fileName: 'test.mp4' }, undefined, listener)
+    expect(frames.map(f => f.seekTime)).toEqual([20, 32, 44, 56, 68])
+    expect(listener.mock.calls.map(([, slot]) => slot)).toEqual([0, 1, 2, 3, 4])
+    expect(mocks.extractVideoFrames.mock.calls.map(([options]) => options.requestedTimes)).toEqual(duration ? [[20], [32, 44, 56, 68]] : [undefined])
+  })
+
   it('retains partial frames after download failure and does not blacklist the codec', async () => {
     const first = candidate('low', 'hls', 'hevc:hls')
     const second = candidate('higher', 'hls', 'hevc:hls')
@@ -120,6 +160,27 @@ describe('VideoCoverLoader progressive cache recovery', () => {
     expect(fixture.getPlaybackSourceForCandidate.mock.calls.map(([, c]) => c.resource.gcid)).toEqual(['low', 'higher'])
     await loader.load(file)
     expect(fixture.getPlaybackSourceForCandidate.mock.calls.map(([, c]) => c.resource.gcid)).toEqual(['low', 'higher', 'low', 'higher'])
+  })
+
+  it('retains a non-leading frame and retries only the other positions with a fresh signature', async () => {
+    const fixture = fakeApi([candidate('test', 'hls', 'test')])
+    mocks.getMany.mockResolvedValue(Array(5).fill(undefined))
+    mocks.extractVideoFrames.mockImplementationOnce(async options => {
+      await options.onFrame(frame(44), 2)
+      throw new VideoFrameDownloadError('download-timeout')
+    }).mockImplementationOnce(async options => {
+      for (const time of options.requestedTimes) await options.onFrame(frame(time))
+    })
+    const loader = new VideoCoverLoader(fixture.api)
+    const file = { fileId: 'fixture', fileName: 'fixture.mkv' }
+    const listener = vi.fn()
+    const frames = await loader.load(file, undefined, listener)
+    expect(frames.map(f => f.seekTime)).toEqual([44])
+    expect(listener.mock.calls[0][1]).toBe(2)
+    const result = await loader.load(file, undefined, listener, undefined, { frames })
+    expect(mocks.extractVideoFrames.mock.calls[1][0].requestedTimes).toEqual([20, 32, 56, 68])
+    expect(fixture.getPlaybackSourceForCandidate.mock.calls.at(-1)?.[3]).toBe(true)
+    expect(result).toHaveLength(5)
   })
 
   it('publishes cached frames first, extracts only missing times, and caches each new frame', async () => {
@@ -177,6 +238,52 @@ describe('VideoCoverLoader progressive cache recovery', () => {
     expect(priorities).toEqual([3, 2])
     expect(getPlaybackCandidates).toHaveBeenCalledOnce()
     expect(getPlaybackSourceForCandidate).toHaveBeenCalledOnce()
+  })
+
+  it.each(['reuse', 'expiry', 'abort'])('cleans up the first media session on %s', async mode => {
+    mocks.getMany.mockResolvedValue(Array(5).fill(undefined))
+    vi.useFakeTimers()
+    try {
+      const close = vi.fn()
+      const extractTimes = vi.fn(async (times: number[], publish: (frame: CoverFrame) => void) => {
+        for (const t of times) publish(frame(t))
+      })
+      mocks.extractVideoFrames.mockImplementation(async options => {
+        for (const t of options.requestedTimes) await options.onFrame(frame(t))
+        options.retainSession?.({ close, extractTimes })
+      })
+      let runs = 0
+      const scheduler = { run: async <T>(_signal: AbortSignal | undefined, task: () => Promise<T>) => {
+        if (++runs === 2) {
+          if (mode === 'expiry') await vi.advanceTimersByTimeAsync(500)
+          if (mode === 'abort') throw new DOMException('cancelled', 'AbortError')
+        }
+        return task()
+      } }
+      const result = new VideoCoverLoader(fakeApi([primaryCandidate]).api, scheduler).load({ fileId: 'x', fileName: 'x.mkv' })
+      if (mode === 'abort') await expect(result).rejects.toMatchObject({ name: 'AbortError' })
+      else expect(await result).toHaveLength(5)
+      expect(close).toHaveBeenCalledOnce()
+      expect(extractTimes).toHaveBeenCalledTimes(mode === 'reuse' ? 1 : 0)
+      expect(mocks.extractVideoFrames).toHaveBeenCalledTimes(mode === 'expiry' ? 2 : 1)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('re-signs an expired indexed source once without resetting its read budget', async () => {
+    mocks.getMany.mockResolvedValue(Array(5).fill(undefined))
+    const avi = { ...primaryCandidate, extraction: 'avi' as const }
+    const fixture = fakeApi([avi])
+    fixture.getPlaybackSourceForCandidate.mockResolvedValue({ ...sourceFor(avi), extraction: 'avi' })
+    mocks.extractVideoFrames.mockImplementation(async options => {
+      if (options.rangeBudget.requests++ === 0) {
+        await options.onFrame(frame(20))
+        throw new LegacyVideoError('signature')
+      }
+      expect(options.requestedTimes).toEqual([32, 44, 56, 68])
+      for (const time of options.requestedTimes) await options.onFrame(frame(time))
+    })
+    expect(await new VideoCoverLoader(fixture.api).load({ fileId: 'x', fileName: 'x.avi' })).toHaveLength(5)
+    expect(fixture.getPlaybackSourceForCandidate.mock.calls.map(call => call[3])).toEqual([false, true])
   })
 
   it('publishes a complete cache without requesting any signed URL', async () => {
