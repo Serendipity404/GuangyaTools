@@ -88,6 +88,8 @@ vi.mock('@/services/videoGuangyaApi', () => ({
 
 vi.mock('@/services/videoPlayback', () => playback)
 vi.mock('@/services/videoPlaybackSettings', () => ({
+  loadMasterKernel: () => '自动',
+  saveMasterKernel: () => true,
   loadVideoPlaybackSettings: () => ({ version: 1, mode: settings.mode }),
   saveVideoPlaybackSettings: settings.save,
 }))
@@ -182,6 +184,20 @@ describe('App video playback control', () => {
     expect(multiple.get('[data-test="video-play-button"]').attributes('disabled')).toBeDefined()
     expect(multiple.get('.gya-play-control').attributes('title')).toContain('一次只能播放一个')
     multiple.unmount()
+  })
+
+  it('opens Master from the existing selector and removes its dialog on close', async () => {
+    const wrapper = await mountWithSelection([item()])
+    await wrapper.get('[data-test="video-playback-mode"]').setValue('master')
+    await wrapper.get('[data-test="video-play-button"]').trigger('click')
+    await flushPromises()
+    expect(document.querySelector('dialog.gya-master')).not.toBeNull()
+    expect(playback.navigateToNativePlayer).not.toHaveBeenCalled()
+    expect(playback.launchPotPlayer).not.toHaveBeenCalled()
+    document.querySelector<HTMLButtonElement>('.gya-master header button:last-child')?.click()
+    await flushPromises()
+    expect(document.querySelector('dialog.gya-master')).toBeNull()
+    wrapper.unmount()
   })
 
   it('opens the selected video through the verified Guangya native route', async () => {

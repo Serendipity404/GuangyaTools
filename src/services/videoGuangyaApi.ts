@@ -381,6 +381,15 @@ export class VideoGuangyaApi extends BaseGuangyaApi {
     else super(dependencies)
   }
 
+  async subtitleUrl(fileId: string, signal: AbortSignal) {
+    const response = await this.request<SignedUrlResponseData>('/userres/v1/get_res_download_url',
+      { fileId }, { signal, lane: 'read', idempotent: true })
+    mapBusinessError(response, 'URL')
+    const url = text(response.data?.signedURL)
+    if (!url?.startsWith('https://')) throw new VideoGuangyaApiError('URL', '字幕地址不可用')
+    return url
+  }
+
   async getDetail(file: VideoFileRecord, signal?: AbortSignal): Promise<VideoDetail> {
     const cacheKey = `${file.fileId}:${file.modifiedAt ?? ''}`
     const cached = this.detailCache.get(cacheKey)
@@ -426,9 +435,19 @@ export class VideoGuangyaApi extends BaseGuangyaApi {
     }
   }
 
-  async getPlaybackCandidates(file: VideoFileRecord, signal?: AbortSignal): Promise<PlaybackCandidate[]> {
+  async getPlaybackCandidates(file: VideoFileRecord, signal?: AbortSignal, expandDirect = false): Promise<PlaybackCandidate[]> {
     const detail = await this.getDetail(file, signal)
     const resources = selectPlaybackResources(detail.resources)
+    const original = (r: VideoResource) => r.isOrigin === true || r.gcid === detail.file.gcid
+    if (expandDirect) {
+      for (const r of detail.resources) {
+        if (isHlsResource(r) || resources.some(item => item.gcid === r.gcid)) continue
+        const container = containerAlias(r.info?.container ?? r.info?.mimeType)
+        const name = original(r) || detail.resources.length === 1 ? file.fileName : ''
+        if (legacyExtraction(name, r) || (container ? ['mp4', 'mkv', 'webm'].includes(container)
+          : /\.(mp4|m4v|mov|mkv|webm)$/i.test(name))) resources.push(r)
+      }
+    }
     if (!resources.length) {
       const original = unclassifiedMp4Original(detail) ?? detail.resources.find(resource => legacyExtraction(file.fileName, resource))
       if (!original) throw new VideoGuangyaApiError('NO_RESOURCE', '暂不支持该视频编码或封装格式')
@@ -444,10 +463,10 @@ export class VideoGuangyaApi extends BaseGuangyaApi {
         contentIdentity,
         capabilityKey: capabilityKey(resource),
       }
-      const extraction = candidate.kind === 'hls' ? undefined : legacyExtraction(file.fileName, resource)
+      const extraction = candidate.kind === 'hls' ? undefined : expandDirect ? 'ffmpeg' : legacyExtraction(file.fileName, resource)
       if (extraction) {
         candidate.extraction = extraction
-        if (resource.isOrigin || resources.length === 1 && detail.resources.length === 1) candidate.fileSize = detail.fileSize
+        if (original(resource) || !expandDirect && resources.length === 1 && detail.resources.length === 1) candidate.fileSize = detail.fileSize
       }
       if (duration !== undefined)
         candidate.duration = duration
@@ -501,15 +520,23 @@ export class VideoGuangyaApi extends BaseGuangyaApi {
     return this.getPlaybackSourceForCandidate(file, candidates[0]!, signal, forceRefresh)
   }
 
-  async getBestPlaybackSource(file: VideoFileRecord, signal?: AbortSignal): Promise<PlaybackSource & { candidates: PlaybackCandidate[] }> {
+  async getMasterCandidates(file: VideoFileRecord, signal?: AbortSignal): Promise<PlaybackCandidate[]> {
     const detail = await this.getDetail(file, signal)
-    const candidates = orderPotPlayerResources(detail.resources, detail.file.gcid).map(resource => {
+    const original = selectOriginalResource(detail.resources, detail.file.gcid)
+    return orderPotPlayerResources(detail.resources, detail.file.gcid).map(resource => {
       const duration = detail.file.duration ?? resource.info?.duration
       return {
-        resource, kind: sourceKind(resource), capabilityKey: capabilityKey(resource),
+        resource: resource === original && resource.gcid === detail.file.gcid
+          ? { ...resource, isOrigin: true } : resource,
+        kind: sourceKind(resource), capabilityKey: capabilityKey(resource),
+        fileSize: resource === original ? detail.fileSize : undefined,
         contentIdentity: sourceIdentity(detail.file, duration), duration,
       }
     })
+  }
+
+  async getBestPlaybackSource(file: VideoFileRecord, signal?: AbortSignal): Promise<PlaybackSource & { candidates: PlaybackCandidate[] }> {
+    const candidates = await this.getMasterCandidates(file, signal)
     // Sign only the chosen rendition. Limit automatic recovery to one additional request.
     for (let attempt = 0; attempt < 2 && candidates.length; attempt++) {
       signal?.throwIfAborted()

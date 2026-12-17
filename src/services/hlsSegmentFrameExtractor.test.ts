@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createHlsSegmentBufferLoader,
+  useSegmentHead,
   findHlsSegment,
   HlsSegmentFastPathError,
   loadHlsMediaPlaylist,
@@ -168,6 +169,14 @@ describe('HLS segment fetching', () => {
     expect(load.retainedCount).toBe(1)
     load.release(segment)
     expect(load.retainedCount).toBe(0)
+  })
+
+  it('preserves the target timestamp for timeline previews even on large or unknown-rate segments', () => {
+    const ts = { ...segment, byteRange: undefined, duration: 10 }
+    for (const rate of [undefined, 8_000_000]) {
+      expect(useSegmentHead(ts, rate)).toBe(true)
+      expect(useSegmentHead(ts, rate, {})).toBe(false)
+    }
   })
 
   it('requests only the TS-aligned head range when headBytes is set', async () => {

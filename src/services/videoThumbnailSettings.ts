@@ -1,5 +1,25 @@
 import { GM_deleteValue, GM_getValue, GM_setValue } from '$'
 
+import type { ThumbnailMode } from '@/types/guangya'
+
+const modeKey = 'guangya-tools.thumbnail-mode'
+export const thumbnailModes = {
+  mixed: '混合模式', 'ffmpeg-first': 'FFmpeg 优先', 'browser-first': '浏览器优先', 'ffmpeg-only': '仅 FFmpeg',
+} satisfies Record<ThumbnailMode, string>
+
+export function loadThumbnailMode(): ThumbnailMode {
+  try {
+    const value = GM_getValue<unknown>(modeKey, 'mixed')
+    if (typeof value === 'string' && Object.hasOwn(thumbnailModes, value)) return value as ThumbnailMode
+  } catch { /* storage unavailable */ }
+  return 'mixed'
+}
+
+export function saveThumbnailMode(mode: ThumbnailMode): boolean {
+  try { GM_setValue(modeKey, mode); return true }
+  catch { return false }
+}
+
 export const VIDEO_THUMBNAIL_SETTINGS_KEY = 'guangya-tools.video-thumbnails'
 export const VIDEO_THUMBNAIL_SETTINGS_VERSION = 1
 

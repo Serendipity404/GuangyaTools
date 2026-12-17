@@ -1,9 +1,26 @@
 import { GM_deleteValue, GM_getValue, GM_setValue } from '$'
 
+import type { Kernel } from './masterPlayer/engine'
+
+const kernelKey = 'guangya-tools.master-kernel'
+export function loadMasterKernel(): Kernel {
+  try {
+    const value = GM_getValue<unknown>(kernelKey, '自动')
+    if (value === '浏览器' || value === 'AVPlayer') return value
+  } catch { /* storage unavailable */ }
+  return '自动'
+}
+export function saveMasterKernel(kernel: Kernel): boolean {
+  try {
+    GM_setValue(kernelKey, kernel)
+    return true
+  } catch { return false }
+}
+
 export const VIDEO_PLAYBACK_SETTINGS_KEY = 'guangya-tools.video-playback'
 export const VIDEO_PLAYBACK_SETTINGS_VERSION = 1
 
-export type VideoPlaybackMode = 'native' | 'potplayer'
+export type VideoPlaybackMode = 'master' | 'master-tab' | 'native' | 'potplayer'
 
 export interface VideoPlaybackSettings {
   version: 1
@@ -17,11 +34,11 @@ export interface VideoPlaybackSettingsUpdate {
 
 export const DEFAULT_VIDEO_PLAYBACK_SETTINGS: VideoPlaybackSettings = Object.freeze({
   version: VIDEO_PLAYBACK_SETTINGS_VERSION,
-  mode: 'native',
+  mode: 'master',
 })
 
 function isMode(value: unknown): value is VideoPlaybackMode {
-  return value === 'native' || value === 'potplayer'
+  return value === 'master' || value === 'master-tab' || value === 'native' || value === 'potplayer'
 }
 
 export function loadVideoPlaybackSettings(): VideoPlaybackSettings {

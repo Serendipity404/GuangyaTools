@@ -22,7 +22,7 @@ async function compileDecoder() {
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))
   const wasm = await new Response(stream).arrayBuffer()
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', wasm))
-  if (Array.from(digest, b => b.toString(16).padStart(2, '0')).join('') !== '11a44194ad590d891a0f3c26f1c8d6f23547e3722e67baf85a3311cf51cd2139') throw new Error('decoder checksum')
+  if (Array.from(digest, b => b.toString(16).padStart(2, '0')).join('') !== 'cc38fe7ccc5dedfb479ab89979748a82a31097a75e7647920e724b94a9fc90ec') throw new Error('decoder checksum')
   return WebAssembly.compile(wasm)
 }
 
@@ -34,7 +34,7 @@ export async function extractLegacyFrames(options: ExtractFrameOptions): Promise
   const { source, signal, requestedTimes, trace } = options
   signal?.throwIfAborted()
   const local = new AbortController()
-  const reader = new VideoRangeReader(source.url, local.signal, options.rangeBudget)
+  const reader = options.previewReader ?? new VideoRangeReader(source.url, local.signal, options.rangeBudget)
   let worker: Worker | undefined
   let failure = 'component'
   const abort = () => local.abort(signal?.reason)
@@ -44,7 +44,7 @@ export async function extractLegacyFrames(options: ExtractFrameOptions): Promise
     const module = await (compiled ??= compileDecoder().catch(error => { compiled = undefined; throw error }))
     local.signal.throwIfAborted()
     failure = 'network'
-    const size = await reader.open(source.fileSize)
+    const size = reader.size || await reader.open(source.fileSize)
     local.signal.throwIfAborted()
     failure = 'component'
     const script = URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' }))

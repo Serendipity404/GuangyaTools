@@ -99,6 +99,49 @@ beforeEach(() => {
 })
 
 describe('VideoCoverLoader progressive cache recovery', () => {
+  it.each(['ffmpeg-first', 'browser-first'] as const)('fills only missing slots across %s routes and isolates cache', async mode => {
+    const fixture = fakeApi([primaryCandidate])
+    mocks.getMany.mockResolvedValue(Array(5).fill(undefined))
+    const routes: string[] = []
+    mocks.extractVideoFrames.mockImplementation(async o => {
+      routes.push(o.source.extraction ?? 'media')
+      for (const time of o.requestedTimes!) {
+        await o.onFrame(frame(time))
+        if (routes.length === 1) throw new LegacyVideoError('decoder')
+      }
+    })
+    const loader = new VideoCoverLoader(fixture.api, undefined, undefined, undefined, undefined, mode)
+    const result = await loader.load({ fileId: 'fixture', fileName: 'a.mkv' })
+    expect(result.map(f => f.seekTime)).toEqual([20, 32, 44, 56, 68])
+    expect(routes).toEqual(mode === 'ffmpeg-first' ? ['ffmpeg', 'media', 'media'] : ['media', 'ffmpeg'])
+    expect(mocks.setMany.mock.calls[0][0]).toBe(`${mode}:identity-fixture`)
+  })
+
+  it('never starts a media session for HLS in strict mode, including after signing', async () => {
+    mocks.getMany.mockResolvedValue(Array(5).fill(undefined))
+    const hls = candidate('hls', 'hls', 'h264:hls')
+    for (const entry of [hls, primaryCandidate]) {
+      const fixture = fakeApi([entry])
+      fixture.getPlaybackSourceForCandidate.mockResolvedValue(sourceFor(hls))
+      const loader = new VideoCoverLoader(fixture.api, undefined, undefined, undefined, undefined, 'ffmpeg-only')
+      await expect(loader.load({ fileId: 'fixture', fileName: 'a.mkv' })).rejects.toMatchObject({ reason: 'direct' })
+      expect(fixture.getPlaybackSourceForCandidate).toHaveBeenCalledTimes(entry === hls ? 0 : 1)
+      expect(mocks.extractVideoFrames).not.toHaveBeenCalled()
+    }
+  })
+
+  it('prefers direct resources and disables the WebCodecs shortcut', async () => {
+    const fixture = fakeApi([candidate('hls', 'hls', 'h264:hls'), primaryCandidate])
+    mocks.getMany.mockResolvedValue(Array(5).fill(undefined))
+    mocks.extractVideoFrames.mockImplementation(async o => {
+      for (const time of o.requestedTimes!) await o.onFrame(frame(time))
+    })
+    await new VideoCoverLoader(fixture.api, undefined, undefined, undefined, undefined, 'ffmpeg-first')
+      .load({ fileId: 'fixture', fileName: 'a.avi' })
+    expect(mocks.extractVideoFrames.mock.calls[0][0].source).toMatchObject({ kind: 'mp4', extraction: 'ffmpeg' })
+    expect(fixture.getPlaybackSourceForCandidate).toHaveBeenCalledOnce()
+  })
+
   it.each(['budget', 'range', 'decoder', 'format', 'component', 'signature', 'timeout'])('reports %s without exposing a URL', reason => {
     expect(coverFailure(new LegacyVideoError(reason))).toMatchObject({ reason, message: expect.stringMatching(/[\u4e00-\u9fff]/) })
   })

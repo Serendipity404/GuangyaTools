@@ -1,8 +1,8 @@
 {
   "name": "guangya-tools-userscript",
-  "version": "0.1.21",
+  "version": "0.1.22",
   "private": true,
-  "license": "MIT AND LGPL-2.1-or-later",
+  "license": "MIT AND LGPL-2.1-or-later AND LGPL-3.0-or-later",
   "type": "module",
   "scripts": {
     "dev": "vite",

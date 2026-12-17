@@ -10,7 +10,8 @@ import { loadHlsMediaPlaylist } from '@/services/hlsSegmentFrameExtractor'
 import { createCoverDiagnostics, type CoverDiagnostic } from '@/services/videoCoverDiagnostics'
 import { type VideoCoverTaskPriority, type VideoCoverScheduler, videoCoverScheduler } from '@/services/videoCoverScheduler'
 import { type VideoCoverCache, videoCoverCache } from '@/cache/videoCoverCache'
-import type { CoverFrame, PlaybackSource, VideoFileRecord } from '@/types/guangya'
+import { thumbnailRoutes } from './videoExtractionStrategy'
+import type { CoverFrame, PlaybackSource, ThumbnailMode, VideoFileRecord } from '@/types/guangya'
 
 export type VideoCoverFrameListener = (frame: CoverFrame, index: number, total: number) => void
 export type VideoCoverVisibility = 'visible' | 'preload'
@@ -31,6 +32,7 @@ export class VideoCoverDeadlineError extends VideoFrameError {
 export function coverFailure(error: unknown): { reason: string, message: string } {
   if (error instanceof LegacyVideoError) {
     const messages: Record<string, string> = {
+      direct: '仅 FFmpeg 模式需要视频直链，请切换混合模式',
       range: '服务器不支持分段读取', budget: '已达预览读取上限', component: '浏览器无法加载解码组件',
       format: '无法识别视频格式或编码', decoder: '未能解码关键帧', signature: '播放地址已失效，请重试',
       network: '视频分段下载失败', timeout: '视频解码超时',
@@ -104,6 +106,7 @@ export class VideoCoverLoader {
     private readonly cache: VideoCoverCacheStore = videoCoverCache,
     private readonly rootSignal?: AbortSignal,
     private readonly deadlineMs = LOAD_DEADLINE_MS,
+    readonly mode: ThumbnailMode = 'mixed',
   ) {}
 
   load(
@@ -155,7 +158,9 @@ export class VideoCoverLoader {
     // any get_file_detail round trip. This makes scroll-back and re-mounts of
     // an already generated directory instant.
     const listTimes = file.duration ? calculateCoverTimes(file.duration) : []
-    const listIdentity = sourceIdentityFromRecord(file, file.duration)
+    const cacheKey = (key: string) => this.mode === 'mixed' ? key : `${this.mode}:${key}`
+    const recordKey = sourceIdentityFromRecord(file, file.duration)
+    const listIdentity = recordKey && cacheKey(recordKey)
     let listCached: Array<CoverFrame | undefined> | undefined
     if (listTimes.length && listIdentity) {
       try {
@@ -175,10 +180,10 @@ export class VideoCoverLoader {
     }
 
     trace('detail-start')
-    const candidates = await this.api.getPlaybackCandidates(file, operationSignal)
+    const candidates = await this.api.getPlaybackCandidates(file, operationSignal, this.mode !== 'mixed')
     trace('detail-end')
     const firstCandidate = candidates[0]!
-    const identity = firstCandidate.contentIdentity
+    const identity = cacheKey(firstCandidate.contentIdentity)
     const duration = firstCandidate.duration ?? file.duration
     const expectedTimes = duration ? calculateCoverTimes(duration) : []
     const framesByTime = new Map<number, CoverFrame>()
@@ -239,7 +244,7 @@ export class VideoCoverLoader {
       const completeFrames = (): CoverFrame[] => expectedTimes
         .map(time => framesByTime.get(frameKey(time))).filter((frame): frame is CoverFrame => Boolean(frame))
       const rangeBudget = { requests: 0, reserved: 0 }
-      const extractMissingFrames = async (source: PlaybackSource): Promise<void> => {
+      const extractRoute = async (source: PlaybackSource): Promise<void> => {
         trace('queued', { width: source.resource.width, height: source.resource.height, mode: source.kind })
         const times = missingTimes()
         if (!source.extraction && source.kind !== 'hls' && times && times.length > 1) {
@@ -302,8 +307,29 @@ export class VideoCoverLoader {
         )
       }
 
+      const extractMissingFrames = async (source: PlaybackSource) => {
+        const routes = thumbnailRoutes(source, this.mode)
+        if (!routes.length) throw new LegacyVideoError('direct')
+        for (const [index, route] of routes.entries()) {
+          operationSignal.throwIfAborted()
+          try {
+            await extractRoute(route)
+          } catch (error) {
+            if (isAbortError(error) || operationSignal.aborted || index === routes.length - 1
+              || error instanceof LegacyVideoError && error.reason === 'signature') throw error
+          }
+          if (expectedTimes.length ? !missingTimes()?.length : framesByTime.size) return
+        }
+      }
+
       const remembered = candidates.filter(candidate => !this.unsupportedCapabilities.has(candidate.capabilityKey))
-      const ordered = retry || !remembered.length ? candidates : [...remembered, ...candidates.filter(candidate => this.unsupportedCapabilities.has(candidate.capabilityKey))]
+      let ordered = retry || !remembered.length ? [...candidates] : [...remembered, ...candidates.filter(candidate => this.unsupportedCapabilities.has(candidate.capabilityKey))]
+      if (this.mode === 'ffmpeg-only') {
+        ordered = ordered.filter(c => c.kind !== 'hls')
+        if (!ordered.length) throw new LegacyVideoError('direct')
+      } else if (this.mode === 'ffmpeg-first') {
+        ordered.sort((a, b) => Number(a.kind === 'hls') - Number(b.kind === 'hls'))
+      }
       // Start the top candidate's signed-source fetch before the scheduler slot
       // so its network round trip overlaps the queue. The extraction loop below
       // consumes this same resolved source as its first attempt; on failure it
@@ -316,7 +342,7 @@ export class VideoCoverLoader {
         ? this.api.getPlaybackSourceForCandidate(file, topCandidate, operationSignal, Boolean(retry))
             .then((source) => {
               trace('source-end')
-              if (source.kind === 'hls')
+              if (source.kind === 'hls' && this.mode !== 'ffmpeg-only')
                 void loadHlsMediaPlaylist(source.url, operationSignal).catch(() => undefined)
               return source
             })
@@ -333,6 +359,7 @@ export class VideoCoverLoader {
             if (!source) {
               // The prefetch failed before producing a source; retry once through
               // the normal path with a forced re-sign.
+              attempt = 1
               const retried = await this.api.getPlaybackSourceForCandidate(file, candidate, operationSignal, true)
               await extractMissingFrames(retried)
             }
@@ -345,7 +372,7 @@ export class VideoCoverLoader {
           catch (error) {
             if (isAbortError(error) || operationSignal.aborted) throw error
             if (attempt === 0 && error instanceof LegacyVideoError && error.reason === 'signature') continue
-            if (!isCandidateFailure(error)) throw error
+            if (!isCandidateFailure(error) && !(this.mode !== 'mixed' && error instanceof LegacyVideoError)) throw error
             lastError = error
             trace('candidate-failed', { mode: candidate.kind, reason: coverFailure(error).reason })
             if (attempt === 0 && error instanceof VideoGuangyaApiError && ['URL', 'AUTH', 'NETWORK'].includes(error.code)) continue

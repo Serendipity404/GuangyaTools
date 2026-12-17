@@ -1,13 +1,15 @@
 import { unsafeWindow } from '$'
 import type { NetworkBridge } from '@/services/authCapture'
-import { videoCoverCache } from '@/cache/videoCoverCache'
+import { accountCovers, videoCoverCache } from '@/cache/videoCoverCache'
+import { extractCloudAddAccountId } from './cloudAddPreferences'
 import { FileListEnhancer } from '@/dom/fileListEnhancer'
 import { FileListVirtualizerBridge } from '@/dom/fileListVirtualizerBridge'
 import { VideoCoverLoader, type VideoCoverApi, type VideoCoverTaskScheduler } from '@/services/videoCoverLoader'
 import { VideoCoverScheduler } from '@/services/videoCoverScheduler'
 import { VideoGuangyaApi } from '@/services/videoGuangyaApi'
 import { getCurrentDirectory, observeLocationChanges, waitAndRequestNativeRefresh } from '@/services/pageAdapter'
-import { loadVideoThumbnailSettings, saveVideoThumbnailSettings } from '@/services/videoThumbnailSettings'
+import type { ThumbnailMode } from '@/types/guangya'
+import { loadThumbnailMode, saveThumbnailMode, loadVideoThumbnailSettings, saveVideoThumbnailSettings } from '@/services/videoThumbnailSettings'
 
 interface ThumbnailApi extends VideoCoverApi {
   clearEphemeralUrls(): void
@@ -40,6 +42,9 @@ export interface VideoThumbnailToggleResult {
 
 export interface VideoThumbnailControllerClient {
   readonly enabled: boolean
+  readonly mode?: ThumbnailMode
+  setMode?(mode: ThumbnailMode): boolean
+  setPlaybackActive?(active: boolean): void
   setEnabled(enabled: boolean): VideoThumbnailToggleResult
   subscribe(listener: (enabled: boolean) => void): () => void
   subscribeIssues(listener: (issue: VideoThumbnailIssue) => void): () => void
@@ -81,6 +86,19 @@ export class VideoThumbnailController {
       this.startLocationObservation()
       this.startGeneration()
     }
+  }
+
+  private selectedMode = loadThumbnailMode()
+  get mode() { return this.selectedMode }
+  setMode(mode: ThumbnailMode): boolean {
+    if (this.terminal) return false
+    const saved = saveThumbnailMode(mode)
+    if (mode !== this.selectedMode) {
+      this.selectedMode = mode
+      this.stopGeneration()
+      if (this.enabledState) this.startGeneration()
+    }
+    return saved
   }
 
   get enabled(): boolean { return this.enabledState }
@@ -129,8 +147,17 @@ export class VideoThumbnailController {
     this.issueListeners.forEach(listener => listener(issue))
   }
 
+  private playing = false
+
+  setPlaybackActive(active: boolean): void {
+    if (this.terminal || this.playing === active) return
+    this.playing = active
+    if (active) this.stopGeneration()
+    else if (this.enabledState) this.startGeneration()
+  }
+
   private startGeneration(): void {
-    if (this.terminal || this.active) return
+    if (this.terminal || this.active || this.playing) return
     // Trashed files only expose a native poster. Keep observing navigation
     // without mounting galleries, resizing rows or refreshing the list.
     if (/^#\/trash(?:[/?#]|$)/.test(this.targetWindow.location.hash)) return
@@ -139,7 +166,25 @@ export class VideoThumbnailController {
     const scheduler = this.dependencies.schedulerFactory?.() ?? new VideoCoverScheduler(6)
     const virtualizer = this.dependencies.virtualizerFactory?.() ?? new FileListVirtualizerBridge()
     virtualizer.install()
-    const loader = new VideoCoverLoader(api, scheduler, videoCoverCache, root.signal)
+    const account = () => extractCloudAddAccountId(this.dependencies.bridge.getAuthContext?.())
+    let owner = account()
+    const covers = () => {
+      const current = account()
+      owner ??= current
+      return accountCovers(owner === current ? owner : undefined)
+    }
+    const off = this.dependencies.bridge.onAuthContext?.(context => {
+      const next = extractCloudAddAccountId(context)
+      if (owner && owner !== next && this.active?.root === root) {
+        this.stopGeneration()
+        this.startGeneration()
+      }
+    })
+    if (off) root.signal.addEventListener('abort', off, { once: true })
+    const loader = new VideoCoverLoader(api, scheduler, {
+      getMany: (...args) => covers().getMany(...args),
+      setMany: (...args) => covers().setMany(...args),
+    }, root.signal, undefined, this.mode)
     const enhancer = this.dependencies.enhancerFactory?.(this.dependencies.bridge, loader, virtualizer)
       ?? new FileListEnhancer(this.dependencies.bridge, loader, virtualizer)
     this.active = { root, api, enhancer, virtualizer }

@@ -3,6 +3,7 @@ import * as monkey from '../test/monkeyStub'
 import { __resetMonkeyStorage, GM_getValue, GM_setValue } from '../test/monkeyStub'
 import {
   VIDEO_PLAYBACK_SETTINGS_KEY,
+  loadMasterKernel, saveMasterKernel,
   loadVideoPlaybackSettings,
   saveVideoPlaybackSettings,
 } from './videoPlaybackSettings'
@@ -13,8 +14,25 @@ describe('video playback settings', () => {
     vi.restoreAllMocks()
   })
 
-  it('defaults to the Guangya native player', () => {
-    expect(loadVideoPlaybackSettings()).toEqual({ version: 1, mode: 'native' })
+  it('defaults to inline Master and preserves explicit choices', () => {
+    expect(loadVideoPlaybackSettings()).toEqual({ version: 1, mode: 'master' })
+    for (const mode of ['native', 'master-tab', 'master'] as const) {
+      saveVideoPlaybackSettings(mode)
+      expect(loadVideoPlaybackSettings().mode).toBe(mode)
+    }
+  })
+
+  it('persists the manual kernel independently of the player', () => {
+    saveVideoPlaybackSettings('master-tab')
+    GM_setValue('guangya-tools.master-kernel', 'unknown')
+    expect(loadMasterKernel()).toBe('自动')
+    for (const kernel of ['AVPlayer', '浏览器', '自动'] as const) {
+      expect(saveMasterKernel(kernel)).toBe(true)
+      expect(loadMasterKernel()).toBe(kernel)
+    }
+    expect(loadVideoPlaybackSettings().mode).toBe('master-tab')
+    vi.spyOn(monkey, 'GM_setValue').mockImplementationOnce(() => { throw Error() })
+    expect(saveMasterKernel('AVPlayer')).toBe(false)
   })
 
   it('persists a selected default player', () => {
@@ -24,7 +42,7 @@ describe('video playback settings', () => {
 
   it('fails closed and deletes malformed settings', () => {
     GM_setValue(VIDEO_PLAYBACK_SETTINGS_KEY, { version: 1, mode: 'unknown' })
-    expect(loadVideoPlaybackSettings().mode).toBe('native')
+    expect(loadVideoPlaybackSettings().mode).toBe('master')
     expect(GM_getValue(VIDEO_PLAYBACK_SETTINGS_KEY, undefined)).toBeUndefined()
   })
 

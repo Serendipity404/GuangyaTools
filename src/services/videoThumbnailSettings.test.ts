@@ -3,12 +3,21 @@ import * as monkey from '../test/monkeyStub'
 import { __resetMonkeyStorage, GM_getValue, GM_setValue } from '../test/monkeyStub'
 import {
   VIDEO_THUMBNAIL_SETTINGS_KEY,
+  loadThumbnailMode, saveThumbnailMode,
   loadVideoThumbnailSettings,
   saveVideoThumbnailSettings,
 } from './videoThumbnailSettings'
 
 describe('video thumbnail settings', () => {
   beforeEach(() => __resetMonkeyStorage())
+
+  it('ignores invalid modes and reports failed saves without changing the switch', () => {
+    GM_setValue('guangya-tools.thumbnail-mode', 'constructor')
+    expect(loadThumbnailMode()).toBe('mixed')
+    vi.spyOn(monkey, 'GM_setValue').mockImplementationOnce(() => { throw Error('quota') })
+    expect(saveThumbnailMode('ffmpeg-only')).toBe(false)
+    expect(loadVideoThumbnailSettings().enabled).toBe(false)
+  })
 
   it('defaults off when missing', () => {
     expect(loadVideoThumbnailSettings()).toEqual({ version: 1, enabled: false })

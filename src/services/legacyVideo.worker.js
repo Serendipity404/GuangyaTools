@@ -131,7 +131,7 @@ async function run({ module, size, times, usedPositions, maxEdge, quality, fast 
       }
       const blob = await canvas.convertToBlob({ type: 'image/webp', quality })
       decoded.add(position)
-      self.postMessage({ frame: { blob, packetPosition: position, width: canvas.width, height: canvas.height, seekTime: time }, method: frame ? 'webcodecs' : 'software' })
+      self.postMessage({ frame: { blob, keyframeOnly: true, packetPosition: position, width: canvas.width, height: canvas.height, seekTime: time }, method: frame ? 'webcodecs' : 'software' })
       if (firstOnly) break
     } finally { frame?.close() }
   }

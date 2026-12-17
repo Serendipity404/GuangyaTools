@@ -63,6 +63,38 @@ function fixture(initialEnabled = false, snapshotRoute?: string) {
 describe('VideoThumbnailController lifecycle', () => {
   beforeEach(() => __resetMonkeyStorage())
 
+  it('restarts visible work only when needed and restores the mode independently', () => {
+    const { controller, enhancers, refresh } = fixture()
+    expect(controller.mode).toBe('mixed')
+    expect(controller.setMode('browser-first')).toBe(true)
+    expect(enhancers).toHaveLength(0)
+    controller.setEnabled(true)
+    controller.setMode('ffmpeg-only')
+    expect(refresh.mock.calls[0][0]?.aborted).toBe(true)
+    expect(enhancers[0].dispose).toHaveBeenCalledOnce()
+    controller.setMode('ffmpeg-only')
+    expect(enhancers).toHaveLength(2)
+    controller.setPlaybackActive(true)
+    controller.setMode('ffmpeg-first')
+    expect(enhancers).toHaveLength(2)
+    controller.setPlaybackActive(false)
+    expect(enhancers).toHaveLength(3)
+    controller.dispose()
+    const next = fixture()
+    expect(next.controller.mode).toBe('ffmpeg-first')
+    next.controller.dispose()
+  })
+
+  it('suspends thumbnail work for Master without changing the setting', () => {
+    const { controller, enhancers } = fixture(true)
+    controller.setPlaybackActive(true)
+    expect(controller.enabled).toBe(true)
+    expect(enhancers[0].dispose).toHaveBeenCalledOnce()
+    controller.setPlaybackActive(false)
+    expect(enhancers[1].start).toHaveBeenCalledOnce()
+    controller.dispose()
+  })
+
   it('creates no thumbnail service graph while default off', () => {
     const value = fixture(false)
     expect(value.controller.enabled).toBe(false)

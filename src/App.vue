@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { unsafeWindow } from '$';
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import MasterPlayer from './components/MasterPlayer.vue';
+import { openMasterTab, type MasterRequest } from './services/masterPlayer/tab';
 import BatchRenamePanel from './components/BatchRenamePanel.vue';
 import CleanerPanel from './components/CleanerPanel.vue';
 import CloudAddPanel from './components/CloudAddPanel.vue';
@@ -32,11 +34,14 @@ import {
 import { createEntryReads } from './services/entryReads';
 import { FileType, type DirectoryRef, type GuangyaItem } from './types';
 import type { PlaybackCandidate, PlaybackSource, VideoFileRecord } from './types/guangya';
+import { thumbnailModes } from './services/videoThumbnailSettings';
+import type { ThumbnailMode } from './types/guangya';
 import type { VideoThumbnailControllerClient } from './services/videoThumbnailController';
 
 const props = defineProps<{
   thumbnailController?: VideoThumbnailControllerClient;
   networkBridge?: NetworkBridge;
+  masterTab?: Promise<MasterRequest | undefined>;
 }>();
 const api = new GuangyaApi();
 let entryReads = createEntryReads(api);
@@ -88,7 +93,26 @@ let selectionGeneration = 0;
 let selectionKey = '';
 
 const visible = computed(() => Boolean(directory.value));
-const playbackModeLabel = computed(() => playbackMode.value === 'potplayer' ? 'PotPlayer' : '光鸭原生');
+const master = ref<MasterRequest>();
+watch(master, value => props.thumbnailController?.setPlaybackActive?.(Boolean(value)));
+function leavePage() { master.value = undefined; }
+let pendingTab: MasterRequest | undefined;
+function startPendingTab() {
+  if (!pendingTab || !authReady.value || !directory.value) return;
+  const request = pendingTab;
+  pendingTab = undefined;
+  if (request.account !== cloudAddAccountId.value || request.directory !== directory.value.id) {
+    showNotice('播放账号或目录不匹配，请从文件列表重新打开', 'warning');
+    return;
+  }
+  master.value = request;
+}
+function closeMaster() {
+  const tab = master.value?.tab;
+  master.value = undefined;
+  if (tab) window.close();
+}
+const playbackModeLabel = computed(() => ({ native: '光鸭原生', potplayer: 'PotPlayer', master: 'Master', 'master-tab': 'Master 新标签页' })[playbackMode.value]);
 const playbackTitle = computed(() => {
   if (!authReady.value) return '等待页面鉴权';
   if (selectionResolving.value) return '正在读取选择项';
@@ -111,6 +135,7 @@ function playbackScopeKey(currentDirectory: DirectoryRef | null, route: string):
 
 function cancelPlayback(reason: string): void {
   if (lastPlayback.value && notice.value?.action) notice.value = null;
+  master.value = undefined;
   lastPlayback.value = undefined;
   playbackController?.abort(new DOMException(reason, 'AbortError'));
   playbackController = undefined;
@@ -191,6 +216,7 @@ function syncPageState(): void {
     }
   }
   directory.value = nextDirectory;
+  startPendingTab();
   observedPlaybackScopeKey = nextPlaybackScopeKey;
   syncDirectFileSubscription(nextRoute, nextDirectory);
 
@@ -321,7 +347,7 @@ async function openFlatten(): Promise<void> {
 function changePlaybackMode(event: Event): void {
   const select = event.target as HTMLSelectElement;
   const mode = select.value;
-  if (mode !== 'native' && mode !== 'potplayer') {
+  if (mode !== 'native' && mode !== 'potplayer' && mode !== 'master' && mode !== 'master-tab') {
     select.value = playbackMode.value;
     const session = lastPlayback.value;
     if (!session || playbackResolving.value) return;
@@ -340,8 +366,8 @@ function changePlaybackMode(event: Event): void {
   const result = saveVideoPlaybackSettings(mode);
   showNotice(
     result.persisted
-      ? `默认播放器已切换为${mode === 'potplayer' ? ' PotPlayer' : '光鸭原生播放器'}`
-      : `已切换为${mode === 'potplayer' ? ' PotPlayer' : '光鸭原生播放器'}，但设置保存失败`,
+      ? `默认播放器已切换为 ${playbackModeLabel.value}`
+      : `已切换为 ${playbackModeLabel.value}，但设置保存失败`,
     result.persisted ? 'success' : 'warning',
   );
 }
@@ -371,6 +397,15 @@ async function playVideoFile(file: VideoFileRecord, requiredSelectionKey?: strin
   if (!directory.value || !authReady.value) return;
 
   cancelPlayback('已开始播放另一个视频');
+  if (playbackMode.value === 'master' || playbackMode.value === 'master-tab') {
+    const request = { file, directory: directory.value.id, account: cloudAddAccountId.value ?? undefined };
+    if (playbackMode.value === 'master-tab') {
+      try { if (openMasterTab(request)) return; } catch { /* fall back to the inline player */ }
+      showNotice('无法打开独立标签页，已在当前页播放', 'warning');
+    }
+    master.value = request;
+    return;
+  }
   if (playbackMode.value === 'native') {
     navigateToNativePlayer(file.fileId);
     return;
@@ -534,6 +569,12 @@ function handleCompleted(): void {
   );
 }
 
+const thumbnailMode = ref<ThumbnailMode>(props.thumbnailController?.mode ?? 'mixed');
+function changeThumbnailMode(event: Event) {
+  const mode = (event.target as HTMLSelectElement).value as ThumbnailMode;
+  thumbnailMode.value = mode;
+  if (!props.thumbnailController?.setMode?.(mode)) showNotice('缩略图模式保存失败，刷新后可能恢复原设置', 'warning');
+}
 function toggleVideoThumbnails(): void {
   const next = !videoThumbnailsEnabled.value;
   const result = props.thumbnailController?.setEnabled(next);
@@ -545,6 +586,12 @@ function toggleVideoThumbnails(): void {
 }
 
 onMounted(() => {
+  window.addEventListener('pagehide', leavePage);
+  void props.masterTab?.then(request => {
+    if (!request) return showNotice('播放请求已过期，请重新打开', 'warning');
+    pendingTab = request;
+    startPendingTab();
+  });
   stopObserve = observePageState(syncPageState);
   stopAuth = onAuthContext((context) => {
     const wasAuthReady = authReady.value;
@@ -565,6 +612,7 @@ onMounted(() => {
     }
     cloudAddAccountId.value = nextAccountId;
     authReady.value = true;
+    startPendingTab();
     if (!wasAuthReady || accountChanged) {
       selectionKey = '';
       syncPageState();
@@ -580,6 +628,8 @@ onMounted(() => {
   });
 });
 onBeforeUnmount(() => {
+  window.removeEventListener('pagehide', leavePage);
+  if (master.value) props.thumbnailController?.setPlaybackActive?.(false);
   cloudRefresh?.abort();
   entryReads = createEntryReads(api);
   selectionGeneration += 1;
@@ -599,6 +649,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <MasterPlayer v-if="master" :thumbnails-enabled="videoThumbnailsEnabled" :request="master" :api="videoApi" :files="directVideoFiles"
+    :list="entryReads.listAllChildren" @close="closeMaster" />
   <div v-if="visible" class="gya-entry" @keydown.esc="closeMore">
     <button
       data-test="cloud-add-button"
@@ -628,6 +680,8 @@ onBeforeUnmount(() => {
           @change="changePlaybackMode"
         >
           <optgroup label="默认播放器">
+            <option value="master">Master 播放 · 当前页</option>
+            <option value="master-tab">Master 播放 · 新标签页</option>
             <option value="native">光鸭原生播放器</option>
             <option value="potplayer">PotPlayer（最高可用画质）</option>
           </optgroup>
@@ -656,6 +710,12 @@ onBeforeUnmount(() => {
           title="视频缩略图默认关闭；开启后仅加载可见视频"
           @click="toggleVideoThumbnails"
         >视频缩略图：{{ videoThumbnailsEnabled ? '开' : '关' }}</button>
+        <label class="gya-thumbnail-mode">提帧
+          <select aria-label="缩略图提帧模式" :value="thumbnailMode" @change="changeThumbnailMode"
+            title="仅影响列表和网格缩略图。仅 FFmpeg 模式需要直链，不处理 HLS。">
+            <option v-for="(label, mode) in thumbnailModes" :key="mode" :value="mode">{{ label }}</option>
+          </select>
+        </label>
       </div>
     </div>
     <span v-if="!authReady" class="gya-auth">等待页面鉴权…</span>
@@ -708,6 +768,8 @@ onBeforeUnmount(() => {
 .gya-tools button:disabled{opacity:.5;cursor:not-allowed}
 .gya-options,.gya-tools.is-open{box-sizing:border-box;background:white;border:1px solid #e2e8f0;border-radius:10px;box-shadow:0 6px 22px #0f172a1a;padding:6px}
 .gya-options{position:absolute;top:calc(100% + 6px);right:0;width:184px;display:grid}
+.gya-thumbnail-mode{display:flex;align-items:center;gap:6px;margin:4px 8px 6px;color:#475569;white-space:nowrap}
+.gya-thumbnail-mode select{font:inherit;min-width:0;flex:1;padding:5px 2px;border:1px solid #cbd5e1;border-radius:6px;background:white;color:#334155;cursor:pointer}
 .gya-options button{text-align:left;border:0}
 .gya-options small{padding:8px 10px 4px;color:#64748b}
 .gya-tools button:enabled:hover{background:#f1f5f9}

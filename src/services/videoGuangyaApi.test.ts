@@ -319,6 +319,18 @@ describe('resource selection', () => {
     expect(resources.every(isChromeCompatibleResource)).toBe(true)
   })
 
+  it('adds unclassified direct originals only for expanded thumbnail routes', async () => {
+    const api = new VideoGuangyaApi(fakeBridge([]))
+    const file = { fileId: 'file-fixture', fileName: 'fixture.mkv', gcid: 'orig' }
+    api.getDetail = async () => ({ file, fileSize: 99999, resources: [
+      { gcid: 'orig', info: { container: 'mkv' } },
+      { gcid: 'trans', info: { container: 'mp4', videoCodec: 'h264' } },
+    ] })
+    expect((await api.getPlaybackCandidates(file)).map(c => c.resource.gcid)).toEqual(['trans'])
+    const expanded = await api.getPlaybackCandidates(file, undefined, true)
+    expect(expanded.map(c => c.fileSize)).toEqual([undefined, 99999])
+  })
+
   it('returns sorted candidates without signing URLs until one is requested', async () => {
     const requests: Array<{ path: string, body: RequestBody }> = []
     const api = new VideoGuangyaApi(fakeBridge(requests))
@@ -514,6 +526,25 @@ describe('resource selection', () => {
     })
     expect(source.contentIdentity).toContain('file-content')
     expect(source.contentIdentity).toContain('200')
+  })
+})
+
+describe('Master quality identity', () => {
+  const file = { fileId: 'file-fixture', fileName: 'movie.mkv' }
+  it('identifies a cropped original by file GCID without changing other renditions', async () => {
+    const api = new VideoGuangyaApi(fakeBridge([], [
+      { gcid: 'sd', width: 852, height: 356 },
+      { gcid: 'file-content', width: 1920, height: 800 },
+      { gcid: 'hd', width: 1280, height: 532 },
+    ]))
+    const choices = await api.getMasterCandidates(file)
+    expect(choices.map(({ resource: r }) => [r.width, r.height, !!r.isOrigin])).toEqual([
+      [1920, 800, true], [1280, 532, false], [852, 356, false],
+    ])
+  })
+  it('does not assume an unmatched sole resource is original', async () => {
+    const api = new VideoGuangyaApi(fakeBridge([], [{ gcid: 'only' }]))
+    expect((await api.getMasterCandidates(file))[0].resource.isOrigin).not.toBe(true)
   })
 })
 

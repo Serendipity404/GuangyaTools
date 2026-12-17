@@ -118,3 +118,12 @@ export class VideoCoverCache {
 }
 
 export const videoCoverCache = new VideoCoverCache()
+
+// Scope the persistent key before hashing. Never expose unscoped rows to a player.
+export function accountCovers(account?: string | null): Pick<VideoCoverCache, 'getMany' | 'setMany'> {
+  const key = (id: string) => JSON.stringify([account, id])
+  return {
+    getMany: (id, times, signal) => account ? videoCoverCache.getMany(key(id), times, signal) : Promise.resolve(times.map(() => undefined)),
+    setMany: (id, frames, signal) => account ? videoCoverCache.setMany(key(id), frames, signal) : Promise.resolve(),
+  }
+}

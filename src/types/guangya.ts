@@ -37,7 +37,8 @@ export interface VideoDetail {
 
 export type PlaybackSourceKind = 'mp4' | 'hls'
 
-export type LegacyExtraction = 'avi' | 'flv' | 'asf' | 'rm'
+export type ThumbnailMode = 'mixed' | 'ffmpeg-first' | 'browser-first' | 'ffmpeg-only'
+export type LegacyExtraction = 'avi' | 'flv' | 'asf' | 'rm' | 'ffmpeg'
 
 export interface PlaybackCandidate {
   fileSize?: number
@@ -60,6 +61,8 @@ export interface PlaybackSource {
 }
 
 export interface CoverFrame {
+  sampledAt?: number
+  keyframeOnly?: boolean
   packetPosition?: number
   blob: Blob
   width: number

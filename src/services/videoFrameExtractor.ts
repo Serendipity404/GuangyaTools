@@ -163,6 +163,8 @@ function createFrameEncoder(width: number, height: number): FrameEncoder {
 }
 
 export interface ExtractFrameOptions {
+  previewReader?: import('./videoRangeReader').VideoRangeReader
+  hlsPreview?: HlsSegmentExtractOptions['hlsPreview']
   rangeBudget?: { requests: number, reserved: number }
   /** A true return transfers ownership after a successful first capture. */
   retainSession?: (session: MediaFrameExtractionSession) => boolean

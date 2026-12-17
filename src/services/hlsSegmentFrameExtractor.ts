@@ -65,7 +65,18 @@ export interface ParsedHlsPlaylist {
   bandwidth?: number
 }
 
+export interface HlsPreviewSession {
+  segment?: { key: string, buffer: ArrayBuffer }
+}
+
+export function useSegmentHead(segment: HlsSegment, bandwidth?: number, preview?: HlsPreviewSession) {
+  if (preview || segment.byteRange) return false
+  return !bandwidth || !Number.isFinite(bandwidth) || bandwidth <= 0
+    || bandwidth * segment.duration / 8 > calculateHeadBytes(bandwidth)
+}
+
 export interface HlsSegmentExtractOptions {
+  hlsPreview?: HlsPreviewSession
   source: PlaybackSource
   durationHint: number | undefined
   signal: AbortSignal | undefined
@@ -624,7 +635,7 @@ async function decodeFrames(
   requestedTimes: number[],
   signal: AbortSignal | undefined,
   timeoutMs: number,
-  onSelected: (frame: VideoFrame, index: number) => Promise<void>,
+  onSelected: (frame: VideoFrame, index: number, sampledAt: number) => Promise<void>,
 ): Promise<void> {
   throwIfAborted(signal)
   if (typeof VideoDecoder === 'undefined' || typeof EncodedVideoChunk === 'undefined')
@@ -666,7 +677,8 @@ async function decodeFrames(
   const startSelection = (frame: VideoFrame, index: number): void => {
     if (selectionStarted[index]) return
     selectionStarted[index] = true
-    const job = Promise.resolve().then(() => onSelected(frame, index))
+    const sampledAt = segment.startTime + frame.timestamp / 1_000_000 - firstPts
+    const job = Promise.resolve().then(() => onSelected(frame, index, sampledAt))
     // Observe immediately; Promise.all below still propagates the rejection.
     void job.catch(() => undefined)
     selectionJobs.push(job)
@@ -823,8 +835,7 @@ export async function extractHlsSegmentFrames(options: HlsSegmentExtractOptions)
   const entries: GroupPlanEntry[] = groups.map(group => {
     const knownBandwidth = typeof bandwidth === 'number' && Number.isFinite(bandwidth) && bandwidth > 0
     const headBytes = knownBandwidth ? calculateHeadBytes(bandwidth) : HEAD_BYTES_MAX
-    const headMode = !group.segment.byteRange
-      && (!knownBandwidth || bandwidth * group.segment.duration / 8 > headBytes)
+    const headMode = useSegmentHead(group.segment, bandwidth, options.hlsPreview)
     const requestSegment: HlsSegment = headMode ? {
       ...group.segment, headBytes, headRequestMode: knownBandwidth ? 'range' : 'stream',
     } : group.segment
@@ -846,8 +857,12 @@ export async function extractHlsSegmentFrames(options: HlsSegmentExtractOptions)
   const pendingBuffers = new Map<number, Promise<ArrayBuffer>>()
   const prefetch = (index: number) => {
     const entry = entries[index]
-    if (entry && !pendingBuffers.has(index))
-      pendingBuffers.set(index, loadSegmentBuffer(entry.requestSegment))
+    if (entry && !pendingBuffers.has(index)) {
+      const segment = entry.requestSegment
+      const cached = options.hlsPreview?.segment
+      pendingBuffers.set(index, cached && cached.key === segmentOccurrenceKey(segment)
+        ? Promise.resolve(cached.buffer) : loadSegmentBuffer(segment))
+    }
   }
   // Keep two distinct low-quality TS requests in flight. Segment groups decode
   // sequentially, avoiding concurrent decoder/memory multiplication.
@@ -860,6 +875,10 @@ export async function extractHlsSegmentFrames(options: HlsSegmentExtractOptions)
     for (const [entryIndex, entry] of entries.entries()) {
       throwIfAborted(options.signal)
       let buffer = await pendingBuffers.get(entryIndex)!
+      if (options.hlsPreview && !options.signal?.aborted) {
+        options.hlsPreview.segment = buffer.byteLength <= 8 * 1024 ** 2
+          ? { key: segmentOccurrenceKey(entry.requestSegment), buffer } : undefined
+      }
       pendingBuffers.delete(entryIndex)
       prefetch(entryIndex + 2)
       let publishChain = Promise.resolve()
@@ -877,7 +896,7 @@ export async function extractHlsSegmentFrames(options: HlsSegmentExtractOptions)
         publishChain = publish.catch(() => undefined)
         await publish
       }
-      const onSelected = async (videoFrame: VideoFrame, groupPlanIndex: number): Promise<void> => {
+      const onSelected = async (videoFrame: VideoFrame, groupPlanIndex: number, sampledAt: number): Promise<void> => {
         throwIfAborted(options.signal)
         const plan = entry.group.plans[groupPlanIndex]!
         const sourceWidth = videoFrame.displayWidth || videoFrame.codedWidth
@@ -891,7 +910,7 @@ export async function extractHlsSegmentFrames(options: HlsSegmentExtractOptions)
         // Conversion can be deferred and cannot itself observe AbortSignal.
         // Never publish/cache its result after cancellation.
         throwIfAborted(options.signal)
-        resultByIndex[plan.index] = { blob, width, height, seekTime: plan.requestedTime }
+        resultByIndex[plan.index] = { blob, width, height, seekTime: plan.requestedTime, sampledAt }
         await publishReady()
       }
       const decodingStartedAt = performance.now()
