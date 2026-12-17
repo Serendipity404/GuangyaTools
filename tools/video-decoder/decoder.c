@@ -57,6 +57,8 @@ API(openVideo) int openVideo(double bytes) {
     if (!decoder || avcodec_parameters_to_context(decoder, stream->codecpar) < 0) return -5;
     decoder->max_pixels = 4096*2304;
     decoder->thread_count = 1;
+    // Only a random-access picture is needed. Avoid retaining a full Main10 GOP.
+    if (codec->id == AV_CODEC_ID_HEVC) decoder->skip_frame = AVDISCARD_NONKEY;
     packet = av_packet_alloc();
     frame = av_frame_alloc();
     if (!packet || !frame || avcodec_open2(decoder, codec, NULL) < 0) return -6;
@@ -88,6 +90,10 @@ API(seekKey) int seekKey(double seconds) {
 API(decode) uint8_t *decode(void) {
     for (int i=0; i<24; ++i) {
         if (avcodec_send_packet(decoder, packet) < 0) return NULL;
+        if (decoder->codec_id == AV_CODEC_ID_HEVC && i == 0) {
+            // Drain reordered keyframes without reading the following GOP.
+            avcodec_send_packet(decoder, NULL);
+        }
         if (avcodec_receive_frame(decoder, frame) == 0) {
             if (frame->width <= 0 || frame->height <= 0) return NULL;
             double scale = fmin(1,480.0 / FFMAX(frame->width,frame->height));

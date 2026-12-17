@@ -13,11 +13,13 @@ gzip -dc src/assets/video-decoder.wasm.gz | sha256sum
 npm run build
 ```
 
-构建脚本将源码和 WASI 工具链解压到临时目录，不会安装系统软件。相同工具链已重复构建并比对校验值。更换 FFmpeg 版本或修改 `decoder.c` 后，核对源码和产物，分别更新 `vite.config.ts` 中压缩文件和 `src/services/softwareVideoDecoder.ts` 中未压缩模块的 SHA-256。重新构建用户脚本并导入即可使用自定义组件。
+构建脚本将源码和 WASI 工具链解压到临时目录，不会安装系统软件。可将 `DECODER_CACHE` 设为含 `ff.tar.xz`、`wasi.deb`、`rt.deb`、`binaryen.tgz` 的绝对目录，缓存文件同样检查 SHA-256。更换 FFmpeg 版本或修改 `decoder.c` 后，核对源码和产物，分别更新 `vite.config.ts` 中压缩文件和 `src/services/softwareVideoDecoder.ts` 中未压缩模块的 SHA-256。重新构建用户脚本并导入即可使用自定义组件。
 
 ## 调用方式与测试
 
-`src/services/legacyVideo.worker.js` 优先使用 WebAssembly JSPI 暂停 FFmpeg 的 AVIO 读取。旧内核缺少 `Suspending` 或 `promising` 时，Worker 从同一模块分配 256 KiB 的 Asyncify 栈，按顺序暂停和恢复 `openVideo`、`seekKey`、`decode`。两条路径都只向主线程请求限定范围内的数据块，取消时终止整个实例。FFmpeg 的 AVI、FLV、ASF、RealMedia 解封装器负责索引和视频包定位，包含 AVI 的 idx1 与 OpenDML 路径。对 H.264 AVI/FLV，先把关键帧和 AVC 配置传给 WebCodecs，失败后使用同一实例的软件解码器。视频地址不发给 Worker。普通 HLS/MP4 沿用原提帧流程。
+`src/services/legacyVideo.worker.js` 优先使用 WebAssembly JSPI 暂停 FFmpeg 的 AVIO 读取。旧内核缺少 `Suspending` 或 `promising` 时，Worker 从同一模块分配 256 KiB 的 Asyncify 栈，按顺序暂停和恢复 `openVideo`、`seekKey`、`decode`。两条路径都只向主线程请求限定范围内的数据块，取消时终止整个实例。FFmpeg 的 MOV/MP4、Matroska/WebM、AVI、FLV、ASF、RealMedia 解封装器负责索引和视频包定位，包含 AVI 的 idx1 与 OpenDML 路径。混合模式对 H.264 AVI/FLV，先把关键帧和 AVC 配置传给 WebCodecs，失败后使用同一实例的软件解码器。视频地址不发给 Worker。软件模式还包含 HEVC 和 VP8/VP9 解码器。HLS 不进入本组件。
+
+本地验证 Greasy Fork 打包时，在 `127.0.0.1:5291` 提供 `/video-decoder.wasm.gz` 原始压缩文件，运行 `GYA_LOCAL_DECODER=1 npm run build:greasyfork`。`dist/greasyfork-local/` 仅用于测试，禁止作为发布产物。
 
 可用本地 `ffmpeg` 生成兼容性测试样本。例如生成带索引的 H.264 AVI 和 WMV2 视频时执行以下命令。
 

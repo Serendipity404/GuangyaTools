@@ -7,7 +7,11 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
 fetch_verified() {
-  curl --fail --silent --show-error --location --retry 3 "$1" -o "$2"
+  if [[ -n ${DECODER_CACHE:-} && -f $DECODER_CACHE/$2 ]]; then
+    cp "$DECODER_CACHE/$2" "$2"
+  else
+    curl --fail --silent --show-error --location --retry 3 "$1" -o "$2"
+  fi
   echo "$3  $2" | sha256sum -c -
 }
 fetch_verified https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz ff.tar.xz 733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1
@@ -26,18 +30,17 @@ libs=(-lwasi-emulated-signal -lwasi-emulated-process-clocks -lwasi-emulated-mman
   --disable-avdevice --disable-swresample --enable-small --enable-cross-compile --arch=wasm32 --target-os=none \
   --cc="${cc[*]}" --ar=llvm-ar --ranlib=llvm-ranlib --nm=llvm-nm \
   --extra-cflags='-O3 -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_GETPID -fno-signed-zeros' \
-  --extra-ldflags="${libs[*]}" --enable-demuxer=avi,asf,rm,flv \
-  --enable-decoder=h264,wmv1,wmv2,wmv3,vc1,rv10,rv20,rv30,rv40,mpeg4,msmpeg4v3,flv,h263 \
-  --enable-parser=h264,mpeg4video,vc1,h263
+  --extra-ldflags="${libs[*]}" --enable-demuxer=avi,asf,rm,flv,mov,matroska \
+  --enable-decoder=hevc,vp8,vp9,h264,wmv1,wmv2,wmv3,vc1,rv10,rv20,rv30,rv40,mpeg4,msmpeg4v3,flv,h263 \
+  --enable-parser=hevc,vp8,vp9,h264,mpeg4video,vc1,h263
 make -j"${JOBS:-8}"
-# FFmpeg 7.1.1's H.264 SEI code references this object even with HEVC disabled.
-make libavcodec/aom_film_grain.o
 "${cc[@]}" -I. -Oz -mexec-model=reactor -Wl,--export=malloc,--strip-all,--max-memory=201326592,-z,stack-size=2097152 \
   "$root/tools/video-decoder/decoder.c" libavformat/libavformat.a libavcodec/libavcodec.a \
-  libavcodec/aom_film_grain.o libswscale/libswscale.a libavutil/libavutil.a "${libs[@]}" -o reactor.wasm
+  libswscale/libswscale.a libavutil/libavutil.a "${libs[@]}" -o reactor.wasm
 # Suspend only the AVIO read import on browsers without native JSPI.
 node "$work/package/bin/wasm-opt" reactor.wasm --all-features --asyncify \
   --pass-arg=asyncify-imports@env.readBlock -o async.wasm
-node "$work/package/bin/wasm-opt" async.wasm --all-features -Oz -o decoder.wasm
+# Full -Oz on the Asyncify-expanded HEVC code can exhaust Binaryen's WASM heap.
+node "$work/package/bin/wasm-opt" async.wasm --all-features -O1 -o decoder.wasm
 sha256sum decoder.wasm
 gzip -n -9 -c decoder.wasm > "$root/src/assets/video-decoder.wasm.gz"
