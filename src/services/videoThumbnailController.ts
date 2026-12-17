@@ -28,6 +28,7 @@ interface ThumbnailEnhancer {
 
 interface ActiveGeneration {
   root: AbortController
+  loader: VideoCoverLoader
   api: ThumbnailApi
   enhancer: ThumbnailEnhancer
   virtualizer: ThumbnailVirtualizer
@@ -152,8 +153,8 @@ export class VideoThumbnailController {
   setPlaybackActive(active: boolean): void {
     if (this.terminal || this.playing === active) return
     this.playing = active
-    if (active) this.stopGeneration()
-    else if (this.enabledState) this.startGeneration()
+    if (this.active) this.active.loader.paused = active
+    else if (!active && this.enabledState) this.startGeneration()
   }
 
   private startGeneration(): void {
@@ -187,7 +188,7 @@ export class VideoThumbnailController {
     }, root.signal, undefined, this.mode)
     const enhancer = this.dependencies.enhancerFactory?.(this.dependencies.bridge, loader, virtualizer)
       ?? new FileListEnhancer(this.dependencies.bridge, loader, virtualizer)
-    this.active = { root, api, enhancer, virtualizer }
+    this.active = { root, api, loader, enhancer, virtualizer }
     const hasMatchingSnapshot = Boolean(this.dependencies.bridge.getCurrentFiles?.({
       route: this.targetWindow.location.href,
       directory: getCurrentDirectory(this.targetWindow.location.hash)?.id || 'root',

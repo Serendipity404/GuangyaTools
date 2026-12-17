@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, type App } from 'vue'
+import { createApp, nextTick, ref, type App } from 'vue'
 import VideoCoverGallery from './VideoCoverGallery.vue'
 import { VideoCoverDeadlineError, type VideoCoverLoader, type VideoCoverFrameListener } from '@/services/videoCoverLoader'
 import type { CoverFrame } from '@/types/guangya'
@@ -83,6 +83,54 @@ function stubObjectUrls(): void {
 }
 
 describe('VideoCoverGallery progressive visibility', () => {
+  it.each(['ready', 'partial', 'new'])('retains %s rows and resumes only missing work', async kind => {
+    vi.useFakeTimers()
+    vi.stubGlobal('IntersectionObserver', ManualIntersectionObserver)
+    stubObjectUrls()
+    document.body.innerHTML = '<div id="app"></div>'
+    const paused = ref(kind === 'new')
+    const frame = { blob: new Blob(['1']), width: 20, height: 10, seekTime: 1 }
+    const second = { ...frame, seekTime: 2 }
+    let firstSignal: AbortSignal | undefined
+    const load = vi.fn(async (_file: unknown, signal: AbortSignal, emit: VideoCoverFrameListener, _priority: unknown, retry?: {frames: CoverFrame[]}) => {
+      emit(frame, 0, 2)
+      if (kind === 'partial' && !retry) {
+        firstSignal = signal
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve()))
+      }
+      emit(second, 1, 2)
+      return [frame, second]
+    })
+    const loader = { load, get paused() { return paused.value } } as unknown as VideoCoverLoader
+    app = createApp(VideoCoverGallery, { file: { fileId: 'a', fileName: 'a.mp4' }, loader })
+    try {
+      app.mount('#app')
+      ManualIntersectionObserver.latest!.emit(true)
+      await vi.advanceTimersByTimeAsync(200)
+      const image = document.querySelector('img')
+      const src = image?.src
+      paused.value = true
+      ManualIntersectionObserver.latest!.emit(true)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(load).toHaveBeenCalledTimes(kind === 'new' ? 0 : 1)
+      if (kind === 'partial') expect(firstSignal?.aborted).toBe(true)
+      expect(document.querySelectorAll('img')).toHaveLength(kind === 'ready' ? 2 : kind === 'new' ? 0 : 1)
+      paused.value = false
+      await vi.advanceTimersByTimeAsync(200)
+      expect(load).toHaveBeenCalledTimes(kind === 'partial' ? 2 : 1)
+      if (kind === 'partial') expect(load.mock.calls[1][4]?.frames[0].seekTime).toBe(1)
+      if (image) {
+        expect(document.querySelector('img')).toBe(image)
+        expect(image.src).toBe(src)
+      }
+      expect(URL.createObjectURL).toHaveBeenCalledTimes(2)
+      expect(URL.revokeObjectURL).not.toHaveBeenCalled()
+      app.unmount()
+      app = undefined
+      expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2)
+    } finally { vi.useRealTimers() }
+  })
+
   it('shows the first real frame immediately and keeps it under a terminal error', async () => {
     vi.stubGlobal('IntersectionObserver', ImmediateIntersectionObserver)
     stubObjectUrls()

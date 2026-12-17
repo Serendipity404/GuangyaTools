@@ -1,3 +1,4 @@
+import { ref } from 'vue'
 import { LegacyVideoError } from './softwareVideoDecoder'
 import { VideoGuangyaApiError, sourceIdentityFromRecord, type VideoGuangyaApi } from '@/services/videoGuangyaApi'
 import {
@@ -98,6 +99,11 @@ const MAX_PENDING_MEDIA = 2
 const MEDIA_HANDOFF_MS = 350
 
 export class VideoCoverLoader {
+  private readonly playbackPaused = ref(false)
+
+  get paused(): boolean { return this.playbackPaused.value }
+  set paused(value: boolean) { this.playbackPaused.value = value }
+
   private readonly unsupportedCapabilities = new Set<string>()
 
   constructor(

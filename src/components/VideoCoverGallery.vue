@@ -71,7 +71,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { cycleFrameIndex } from '@/components/videoCoverGalleryNavigation'
 import { coverFailure, type VideoCoverLoader } from '@/services/videoCoverLoader'
 import { navigateToNativePlayer } from '@/services/videoPlayback'
@@ -219,13 +219,13 @@ function cancelIncompleteLoad(): void {
 }
 
 function retry(): void {
-  if (status.value !== 'error' || controller) return
+  if (props.loader.paused || status.value !== 'error' || controller) return
   started = false
   void load(true)
 }
 
 async function load(retrying = false): Promise<void> {
-  if (started || !visible || !intersectsScrollTarget())
+  if (props.loader.paused || started || !visible || !intersectsScrollTarget())
     return
   started = true
   const currentController = new AbortController()
@@ -274,7 +274,18 @@ async function load(retrying = false): Promise<void> {
   }
 }
 
+watch(() => props.loader.paused, paused => {
+  if (paused) {
+    window.clearTimeout(scrollTimer)
+    scrollTimer = undefined
+    cancelIncompleteLoad()
+  } else if (!started) {
+    scheduleAfterScroll()
+  }
+}, { flush: 'sync' })
+
 function scheduleAfterScroll(): void {
+  if (props.loader.paused) return
   if (scrollTimer !== undefined)
     window.clearTimeout(scrollTimer)
   scrollTimer = window.setTimeout(() => {
@@ -284,7 +295,7 @@ function scheduleAfterScroll(): void {
       strictlyVisible = intersectsScrollTarget(0)
     }
     if (visible)
-      void load()
+      void load(displayFrames.value.length > 0)
     else
       cancelIncompleteLoad()
   }, 150)

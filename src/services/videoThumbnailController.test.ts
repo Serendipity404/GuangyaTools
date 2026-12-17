@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { NetworkBridge } from './authCapture'
+import type { AuthContext, NetworkBridge } from './authCapture'
+import type { VideoCoverLoader } from './videoCoverLoader'
 import { __resetMonkeyStorage } from '@/test/monkeyStub'
 import { VideoThumbnailController } from './videoThumbnailController'
 
@@ -10,7 +11,12 @@ function fixture(initialEnabled = false, snapshotRoute?: string) {
   const getCurrentFiles = vi.fn((scope?: { route?: string }) => scope?.route === snapshotRoute
     ? [{ fileId: 'snapshot', fileName: 'snapshot.mp4' }]
     : [])
+  const loaders: VideoCoverLoader[] = []
+  let authListener: ((context: AuthContext) => void) | undefined
+  const auth = (sub: string) => ({ authorization: `x.${btoa(JSON.stringify({ sub }))}.x`, did: '', dt: '', capturedAt: 0 })
   const bridge: NetworkBridge = {
+    getAuthContext: () => auth('123456'),
+    onAuthContext: listener => { authListener = listener; return () => { authListener = undefined } },
     requestJson: vi.fn(), subscribe: vi.fn(() => () => undefined), waitUntilReady: vi.fn(), dispose: vi.fn(),
     getCurrentFiles,
   }
@@ -48,7 +54,8 @@ function fixture(initialEnabled = false, snapshotRoute?: string) {
       virtualizers.push(virtualizer)
       return virtualizer
     },
-    enhancerFactory: () => {
+    enhancerFactory: (_, loader) => {
+      loaders.push(loader)
       const enhancer = { start: vi.fn(() => order.push('start')), dispose: vi.fn() }
       enhancers.push(enhancer)
       return enhancer
@@ -56,6 +63,7 @@ function fixture(initialEnabled = false, snapshotRoute?: string) {
   })
   return {
     controller, order, refresh, getCurrentFiles, apis, virtualizers, enhancers, stopLocation,
+    loaders, changeAccount: () => authListener?.(auth('987654')),
     emitLocation: () => locationListener?.(),
   }
 }
@@ -86,13 +94,38 @@ describe('VideoThumbnailController lifecycle', () => {
   })
 
   it('suspends thumbnail work for Master without changing the setting', () => {
-    const { controller, enhancers } = fixture(true)
-    controller.setPlaybackActive(true)
-    expect(controller.enabled).toBe(true)
-    expect(enhancers[0].dispose).toHaveBeenCalledOnce()
-    controller.setPlaybackActive(false)
-    expect(enhancers[1].start).toHaveBeenCalledOnce()
+    const { controller, enhancers, loaders, virtualizers, refresh } = fixture(true)
+    for (const playing of [true, true, false, true, false]) {
+      controller.setPlaybackActive(playing)
+      expect(controller.enabled).toBe(true)
+      expect(enhancers[0].dispose).not.toHaveBeenCalled()
+      expect(virtualizers[0].dispose).not.toHaveBeenCalled()
+      expect(loaders[0].paused).toBe(playing)
+    }
+    expect(loaders).toHaveLength(1)
+    expect(refresh).toHaveBeenCalledOnce()
     controller.dispose()
+  })
+
+  it.each(['route', 'account', 'disable'])('discards retained rows on %s during playback', reason => {
+    const original = location.href
+    const f = fixture(true)
+    try {
+      f.controller.setPlaybackActive(true)
+      if (reason === 'route') {
+        history.replaceState(null, '', '#/home/all/123-folder')
+        f.emitLocation()
+      } else if (reason === 'account') f.changeAccount()
+      else f.controller.setEnabled(false)
+      expect(f.enhancers[0].dispose).toHaveBeenCalledOnce()
+      expect(f.virtualizers[0].dispose).toHaveBeenCalledOnce()
+      expect(f.loaders).toHaveLength(1)
+      f.controller.setPlaybackActive(false)
+      expect(f.loaders).toHaveLength(reason === 'disable' ? 1 : 2)
+    } finally {
+      f.controller.dispose()
+      history.replaceState(null, '', original)
+    }
   })
 
   it('creates no thumbnail service graph while default off', () => {
