@@ -1,5 +1,7 @@
 import { deflateSync } from 'node:zlib'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { openMkvPreview, parsePreviewIndex } from './mkvPreview'
+import { VideoRangeReader } from '../videoRangeReader'
 import { MkvSubtitleTap } from './mkvSubtitleTap'
 
 const EBML = 0x1a45dfa3
@@ -24,6 +26,24 @@ const CONTENT_ENCODING = 0x6240
 const CONTENT_ENCODING_SCOPE = 0x5032
 const CONTENT_COMPRESSION = 0x5034
 const CONTENT_COMP_ALGO = 0x4254
+
+it('reads the video cue table address above 4 GiB and a cue table over 512 KiB', async () => {
+  const seek = el(0x114d9b74, el(0x4dbb, concat(el(0x53ab, idBytes(0x1c53bb6b)), el(0x53ac, idBytes(2 ** 32 + 5)))))
+  const video = el(TRACK_ENTRY, concat(el(TRACK_NUMBER, idBytes(1)), el(TRACK_TYPE, idBytes(1)),
+    el(CODEC_ID, new TextEncoder().encode('V_MPEG4/ISO/AVC')), el(0x63a2, new Uint8Array([1, 100, 0, 40]))))
+  const data = concat(el(EBML, new Uint8Array()), el(SEGMENT, concat(seek, el(INFO, new Uint8Array()), el(TRACKS, video))))
+  const meta = parsePreviewIndex(data)
+  expect(meta.offset - meta.base).toBe(2 ** 32 + 5)
+  expect(meta.codec).toBe('avc1.640028')
+  expect(() => parsePreviewIndex(data.slice(0, 20))).toThrow()
+  const cue = el(0xbb, concat(el(0xb3, idBytes(0)), el(0xb7, concat(el(0xf7, idBytes(1)), el(0xf1, idBytes(10))))))
+  const table = el(0x1c53bb6b, concat(cue, el(0xec, new Uint8Array(528610))))
+  const spy = vi.spyOn(VideoRangeReader.prototype, 'readSlice').mockResolvedValueOnce(data)
+    .mockImplementation(async (_, length) => table.subarray(0, length))
+  try {
+    await expect(openMkvPreview('fixture', meta.offset + table.length, new AbortController().signal)).resolves.toBeTypeOf('function')
+  } finally { spy.mockRestore() }
+})
 
 function concat(...parts: Uint8Array[]) {
   const total = parts.reduce((sum, part) => sum + part.length, 0)

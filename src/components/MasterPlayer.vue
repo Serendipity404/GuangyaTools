@@ -10,7 +10,7 @@ import {
   type Cue,
 } from '../services/masterPlayer/subtitles'
 import { createEngine, type Kernel, type MasterEngine } from '../services/masterPlayer/engine'
-import { loadMasterKernel, saveMasterKernel } from '../services/videoPlaybackSettings'
+import { loadMasterKernel, saveMasterKernel, loadPreviewMode, savePreviewMode, previewModes, type PreviewMode } from '../services/videoPlaybackSettings'
 import { loadMasterAudio, saveMasterAudio } from '../services/masterPlayer/audio'
 import { launchPotPlayer, navigateToNativePlayer } from '../services/videoPlayback'
 import type { MasterRequest } from '../services/masterPlayer/tab'
@@ -512,6 +512,11 @@ function pointerUp() {
 function adjustVolume(event: Event) {
   engine.value?.volume(Number((event.target as HTMLInputElement).value))
 }
+const previewMode = ref(loadPreviewMode())
+function selectPreview(mode: PreviewMode) {
+  previewMode.value = mode
+  if (!savePreviewMode(mode)) notify('预览偏好保存失败，刷新后可能恢复原设置')
+}
 function selectKernel(value: Kernel) {
   const player = engine.value
   if (!player || player.state.kernel === value) return
@@ -788,6 +793,11 @@ onBeforeUnmount(() => {
                 <button v-for="k in kernels" :key="k" :aria-pressed="state.kernel === k"
                   :disabled="k === 'AVPlayer' && state.choices[state.index]?.kind === 'hls'" @click="selectKernel(k)">{{ k }}</button>
               </div>
+              <p>进度条预览</p>
+              <div class="gya-segments" role="group" aria-label="进度条预览">
+                <button v-for="(label, mode) in previewModes" :key="mode" :aria-pressed="previewMode === mode"
+                  @click="selectPreview(mode)">{{ label }}</button>
+              </div>
               <p>画面比例</p>
               <div class="gya-segments" role="group" aria-label="画面比例">
                 <button v-for="r in ['适应','铺满','16:9','4:3']" :key="r" :aria-pressed="ratio === r" @click="ratio = r">{{ r }}</button>
@@ -843,7 +853,7 @@ onBeforeUnmount(() => {
               </button>
             </template>
           </aside>
-          <div v-if="state?.busy || state?.error || message" class="gya-status" role="status">
+          <div v-if="state?.busy || state?.error || message" class="gya-master-status" role="status">
             {{ state?.busy || state?.error || message }}
             <button v-if="state?.error" @click="engine?.open(file, state.time)">重试</button>
           </div>
@@ -858,6 +868,8 @@ onBeforeUnmount(() => {
             :time="state.time"
             :blocked="!!(state.busy || state.error || state.buffering)"
             :clock="clock"
+            :preview-mode="previewMode"
+            :account="request.account"
             :read-list="thumbnailsEnabled ? request.account : undefined"
             @drag="dragging = $event"
             @hover="previewing = $event"

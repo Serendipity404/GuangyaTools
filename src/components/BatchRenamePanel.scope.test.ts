@@ -55,6 +55,8 @@ describe('BatchRenamePanel current-directory scope', () => {
     await flushPromises();
     expect(read).not.toHaveBeenCalled();
     expect(document.querySelectorAll('.gya-preview-card tbody tr')).toHaveLength(50);
+    expect(document.querySelectorAll('.gya-preview-card td:nth-child(4) .gya-status')).toHaveLength(50);
+    expect(document.querySelector('.gya-preview-card .gya-master-status')).toBeNull();
     const editor = () => document.querySelector<HTMLTextAreaElement>('.gya-name-editor textarea')!;
     editor().value = 'custom';
     editor().dispatchEvent(new Event('input'));

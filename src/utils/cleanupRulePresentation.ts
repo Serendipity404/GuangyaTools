@@ -14,7 +14,10 @@ export function normalizeCleanupSuffixes(input: string, caseSensitive = false): 
 
 export function cleanupRuleSummary(rule: CleanupRule): string {
   let text: string;
-  if (rule.kind === 'suffix') text = `后缀为 ${rule.pattern || '（未填写）'}`;
+  if (rule.kind === 'keepMedia') return '非视频和字幕文件';
+  if (rule.kind === 'size') text = '文件大小';
+  else if (rule.kind === 'quick') text = [rule.pattern && `后缀 ${rule.pattern}`, rule.keyword && `含 ${rule.keyword}`].filter(Boolean).join(' · ') || '文件大小';
+  else if (rule.kind === 'suffix') text = `后缀为 ${rule.pattern || '（未填写）'}`;
   else if (rule.kind === 'fileType') text = `文件类型为 ${cleanupFileTypes.find(([value]) => value === rule.fileType)?.[1] || '未知'}`;
   else {
     const target = rule.kind === 'fileName' ? '文件名' : '文件夹名';
@@ -23,6 +26,7 @@ export function cleanupRuleSummary(rule: CleanupRule): string {
   }
   const conditions = [text];
   if (rule.kind !== 'fileType' && rule.caseSensitive) conditions.push('区分大小写');
+  if (rule.kind !== 'dirName' && rule.minSizeMb != null) conditions.push(`不小于 ${rule.minSizeMb} MB`);
   if (rule.kind !== 'dirName' && rule.maxSizeMb != null) conditions.push(`不超过 ${rule.maxSizeMb} MB`);
   return conditions.join(' · ');
 }

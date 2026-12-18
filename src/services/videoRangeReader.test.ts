@@ -27,6 +27,18 @@ function rangeResponse(start: number, end: number, total: number, body = new Uin
   })
 }
 
+it('reads exact unaligned cue offsets and rejects invalid or oversized slices before requesting', async () => {
+  const start = size - 7
+  const fetch = vi.fn().mockResolvedValue(rangeResponse(start, size - 1, size))
+  vi.stubGlobal('fetch', fetch)
+  const reader = new VideoRangeReader('https://video.invalid')
+  await reader.open(size)
+  await expect(reader.readSlice(start, 7)).resolves.toHaveLength(7)
+  expect(rangeOf(fetch.mock.calls[0][1])).toEqual({ start, end: size - 1 })
+  for (const length of [0, -1, 8, Infinity, 1.2]) await expect(reader.readSlice(start, length)).rejects.toThrow('range')
+  expect(fetch).toHaveBeenCalledOnce()
+})
+
 it('accepts CORS-hidden content range only with exact 206 length, caches offsets above 4GiB', async () => {
   const fetch = setup().mockResolvedValueOnce(new Response(new Uint8Array(12).fill(9), { status: 206, headers: { 'Content-Length': '12' } }))
   const reader = new VideoRangeReader('fixture')
@@ -191,6 +203,18 @@ it('evicts least-recently-used playback blocks and allows playback past 16 MiB',
   expect(started).toContain(0)
   await expect(reader.read(total - PLAYBACK_BLOCK_BYTES + 1, PLAYBACK_BLOCK_BYTES)).rejects.toMatchObject({ reason: 'range' })
   reader.close()
+})
+
+it('keeps upcoming blocks when sequential demand touches older prefetched data', async () => {
+  const reader = new VideoRangeReader('fixture', undefined, undefined, 'playback')
+  const fetch = vi.spyOn(reader, 'readSlice').mockResolvedValue(new Uint8Array(1))
+  await reader.open(64 * PLAYBACK_BLOCK_BYTES)
+  for (let i = 0; i < 40; i++) {
+    await reader.read(i * PLAYBACK_BLOCK_BYTES, 1)
+    await new Promise(resolve => setTimeout(resolve, 0))
+  }
+  reader.close()
+  expect(fetch.mock.calls.length).toBe(new Set(fetch.mock.calls.map(([offset]) => offset)).size)
 })
 
 it('aborts in-flight playback prefetch and rejects reads after close', async () => {

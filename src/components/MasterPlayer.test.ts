@@ -4,6 +4,89 @@ import { nextTick, reactive } from 'vue'
 import { beforeEach, expect, it, vi } from 'vitest'
 import type { VideoGuangyaApi } from '../services/videoGuangyaApi'
 import MasterPlayer from './MasterPlayer.vue'
+import MasterTimeline from './MasterTimeline.vue'
+import * as previews from '../services/masterPlayer/preview'
+import type { CoverFrame } from '../types/guangya'
+
+it('only swaps decoded previews and revokes superseded images even after pointer exit', async () => {
+  const decodes: Array<() => void> = []
+  const urls = vi.fn(() => `blob:${decodes.length}`), revoke = vi.fn()
+  vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: urls, revokeObjectURL: revoke }))
+  vi.stubGlobal('Image', function () {
+    const img = document.createElement('img')
+    img.decode = () => new Promise<void>(resolve => decodes.push(resolve))
+    return img
+  })
+  let show!: (frame?: CoverFrame) => void
+  const spy = vi.spyOn(previews, 'createPreview').mockImplementation((_, __, ___, ____, _____, display) => {
+    show = display
+    return { prepare: vi.fn(), pause: vi.fn(), request: vi.fn(), cancel: () => show(), dispose: vi.fn() }
+  })
+  const wrapper = mount(MasterTimeline, { props: {
+    current: { kind: 'mp4', resource: { gcid: 'g' }, capabilityKey: 'k', contentIdentity: 'i' }, duration: 100, time: 0,
+    file: { fileId: '1', fileName: 'a.mp4' }, clock: String, blocked: false, api: {} as VideoGuangyaApi,
+  } })
+  const paint = () => new Promise(requestAnimationFrame)
+  const image = (seekTime: number) => ({ seekTime, blob: new Blob(['x']), width: 2, height: 1 })
+  try {
+    await wrapper.get('input').trigger('pointerenter')
+    show(image(1)); decodes[0]!(); await flushPromises(); await paint()
+    show(image(2)); show(image(3))
+    expect(wrapper.get('img').attributes('data-sample')).toBe('1')
+    decodes[2]!(); decodes[1]!(); await flushPromises(); await paint()
+    expect(wrapper.get('img').attributes('data-sample')).toBe('3')
+    show(image(4)); await wrapper.get('input').trigger('pointerleave'); decodes[3]!(); await flushPromises()
+    expect(wrapper.find('img').exists()).toBe(false)
+    expect(revoke).toHaveBeenCalledTimes(4)
+  } finally { wrapper.unmount(); spy.mockRestore(); vi.unstubAllGlobals() }
+})
+
+it('rejects nearby frames on blocked fast entry, mode changes and movement before the next paint', async () => {
+  const pause = vi.fn()
+  let show!: (frame?: CoverFrame) => void
+  const spy = vi.spyOn(previews, 'createPreview').mockImplementation((_, __, ___, ____, _____, display) => {
+    show = display
+    return { prepare: vi.fn(), pause, request: vi.fn(), cancel: () => display(), dispose: vi.fn() }
+  })
+  const urls = vi.fn(() => 'blob:preview')
+  vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: urls, revokeObjectURL: vi.fn() }))
+  vi.stubGlobal('Image', function () {
+    const img = document.createElement('img')
+    img.decode = async () => {}
+    return img
+  })
+  const wrapper = mount(MasterTimeline, { props: {
+    current: { kind: 'mp4', resource: { gcid: 'g' }, capabilityKey: 'k', contentIdentity: 'i' }, duration: 100, time: 0,
+    file: { fileId: '1', fileName: 'a.mkv' }, clock: String, blocked: true, previewMode: 'fast', api: {} as VideoGuangyaApi,
+  } })
+  const input = wrapper.get('input')
+  input.element.getBoundingClientRect = () => new DOMRect(0, 0, 100, 10)
+  const image = { seekTime: 10, blob: new Blob(['x']), width: 2, height: 1 }
+  const paint = async () => { await flushPromises(); await new Promise(requestAnimationFrame); await nextTick() }
+  try {
+    input.element.dispatchEvent(new MouseEvent('pointerenter', { clientX: 10 }))
+    await nextTick()
+    expect(pause).toHaveBeenCalledWith('fast')
+    show({ ...image, keyframeOnly: true })
+    show({ ...image, packetPosition: 0 })
+    show({ ...image, sampledAt: 8 })
+    expect(urls).not.toHaveBeenCalled()
+    await wrapper.setProps({ previewMode: 'smart', blocked: false })
+    show({ ...image, keyframeOnly: true }); await paint()
+    expect(wrapper.text()).toContain('附近关键帧')
+    await wrapper.setProps({ previewMode: 'fast', blocked: true })
+    expect(wrapper.find('img').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('附近')
+    show(image); await paint()
+    expect(wrapper.find('img').exists()).toBe(true)
+    input.element.dispatchEvent(new MouseEvent('pointermove', { clientX: 11 }))
+    await nextTick()
+    expect(wrapper.find('img').exists()).toBe(false)
+    show(image); await paint()
+    expect(wrapper.find('img').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('附近')
+  } finally { wrapper.unmount(); spy.mockRestore(); vi.unstubAllGlobals() }
+})
 
 const { engineMock } = vi.hoisted(() => ({
   engineMock: {
@@ -101,12 +184,26 @@ it('pins speed menu, navigates without seeking, restores focus and supports audi
     expect(document.querySelectorAll('[role=menu]')).toHaveLength(1)
     button('[aria-label="播放设置"]').click()
     await nextTick()
-    expect(document.querySelectorAll('.gya-segments button')).toHaveLength(7)
+    const group = '[aria-label="进度条预览"]'
+    expect(button(`${group} [aria-pressed=true]`).textContent).toBe('智能预加载')
+    button(`${group} button:last-child`).click()
+    await nextTick()
+    expect(button(`${group} [aria-pressed=true]`).textContent).toBe('极速预览')
+    expect(document.querySelectorAll('.gya-segments button')).toHaveLength(10)
     button('[data-popup=audio] > button').click()
     await nextTick()
     button('[data-popup=audio] [role=menuitemradio]:last-child').click()
     expect(engineMock.track).toHaveBeenCalledWith(true,4)
   } finally { wrapper.unmount(); vi.useRealTimers() }
+})
+
+it('keeps loading messages separate from rename statuses', async () => {
+  engineMock.state.busy = '正在打开视频…'
+  const wrapper = await mountPlayer()
+  try {
+    expect(document.querySelector('.gya-master .gya-master-status')?.textContent).toContain('正在打开视频')
+    expect(document.querySelector('.gya-master .gya-status')).toBeNull()
+  } finally { wrapper.unmount() }
 })
 
 const srt = '1\n00:00:00,000 --> 00:00:04,000\nHello\n'

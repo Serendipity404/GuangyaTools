@@ -27,6 +27,22 @@ describe('video cover cache keys', () => {
     expect(keys[4]).toBe(await buildCacheKey(identity, 68))
   })
 
+  it('evicts old timeline entries and keeps actual frame times separate from stable slots', async () => {
+    const cache = new VideoCoverCache(2)
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      for (const seekTime of [1, 2, 3]) {
+        clock.mockReturnValue(now + seekTime)
+        await cache.setMany('a', [{ seekTime, sampledAt: seekTime + 0.3, blob: new Blob(['img']), width: 2, height: 2 }])
+      }
+      const rows = await cache.getMany('a', [1, 2, 3])
+      expect(rows.map(row => row?.sampledAt)).toEqual([undefined, 2.3, 3.3])
+      clock.mockReturnValue(now + 8 * 86400_000)
+      expect(await cache.getMany('a', [2])).toEqual([undefined])
+    } finally { clock.mockRestore(); cache.close() }
+  })
+
   it('round-trips WebP blobs through IndexedDB', async () => {
     const cache = new VideoCoverCache()
     const frame = {

@@ -110,7 +110,7 @@ dialog.gya-master {
 .gya-stage[data-ratio*=':'] :is(video, canvas) {
   object-fit: fill;
 }
-.gya-status {
+.gya-master .gya-master-status {
   position: absolute;
   top: 45%;
   left: 50%;
@@ -190,7 +190,7 @@ dialog.gya-master {
   width: 74px;
   cursor: pointer;
 }
-.gya-progress {
+.gya-master .gya-progress {
   position: relative;
   flex: 0 0 100%;
   container-type: inline-size;
@@ -210,6 +210,7 @@ dialog.gya-master {
   pointer-events: none;
   font: 13px/1.5 monospace;
 }
+.gya-preview small { display: block; min-height: 1.5em; }
 .gya-preview img {
   display: block;
   width: 100%;

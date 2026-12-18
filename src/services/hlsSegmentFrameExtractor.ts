@@ -65,7 +65,17 @@ export interface ParsedHlsPlaylist {
   bandwidth?: number
 }
 
+export interface PreviewBudget {
+  remaining: number
+  segments: Set<number>
+}
+function charge(budget: PreviewBudget, bytes: number) {
+  budget.remaining -= bytes
+  if (budget.remaining < 0) throw new HlsSegmentFastPathError('预览流量已用完')
+}
 export interface HlsPreviewSession {
+  playlist?: ParsedHlsPlaylist
+  budget?: PreviewBudget
   segment?: { key: string, buffer: ArrayBuffer }
 }
 
@@ -195,7 +205,7 @@ export function parseHlsPlaylist(text: string, playlistUrl: string): ParsedHlsPl
   }
 }
 
-async function fetchText(url: string, signal?: AbortSignal): Promise<string> {
+async function fetchText(url: string, signal?: AbortSignal, budget?: PreviewBudget): Promise<string> {
   throwIfAborted(signal)
   const controller = new AbortController()
   let timedOut = false
@@ -209,7 +219,20 @@ async function fetchText(url: string, signal?: AbortSignal): Promise<string> {
     const response = await fetch(url, { signal: controller.signal })
     if (!response.ok)
       throw new HlsSegmentFastPathError(`读取 HLS 播放列表失败（HTTP ${response.status}）`, { reason: 'network' })
-    return await response.text()
+    if (!budget) return await response.text()
+    const reader = response.body?.getReader()
+    if (!reader) throw new HlsSegmentFastPathError('无法限制预览流量')
+    const decoder = new TextDecoder()
+    let text = ''
+    try {
+      while (true) {
+        const chunk = await reader.read()
+        if (chunk.done) return text + decoder.decode()
+        charge(budget, chunk.value.byteLength)
+        text += decoder.decode(chunk.value, { stream: true })
+        if (text.length > 1024 ** 2) throw new HlsSegmentFastPathError('播放列表过大')
+      }
+    } finally { await reader.cancel() }
   }
   catch (error) {
     if (signal?.aborted)
@@ -255,11 +278,11 @@ export function loadHlsMediaPlaylist(url: string, signal?: AbortSignal): Promise
   return promise
 }
 
-async function loadHlsMediaPlaylistUncached(url: string, signal?: AbortSignal): Promise<ParsedHlsPlaylist> {
+async function loadHlsMediaPlaylistUncached(url: string, signal?: AbortSignal, budget?: PreviewBudget): Promise<ParsedHlsPlaylist> {
   let currentUrl = url
   let bandwidth: number | undefined
   for (let depth = 0; depth <= MAX_PLAYLIST_DEPTH; depth += 1) {
-    const playlist = parseHlsPlaylist(await fetchText(currentUrl, signal), currentUrl)
+    const playlist = parseHlsPlaylist(await fetchText(currentUrl, signal, budget), currentUrl)
     if (!playlist.variantUrl) {
       if (!playlist.segments.length)
         throw new HlsSegmentFastPathError('HLS 播放列表没有视频分片')
@@ -286,6 +309,7 @@ async function fetchSegment(
   signal: AbortSignal | undefined,
   timeoutMs: number,
   trace?: CoverDiagnostic,
+  budget?: PreviewBudget,
 ): Promise<ArrayBuffer> {
   throwIfAborted(signal)
   const prefixBytes = !segment.byteRange && segment.headBytes
@@ -326,6 +350,10 @@ async function fetchSegment(
       throw new HlsSegmentFastPathError(`读取 HLS 视频分片失败（HTTP ${response.status}）`, { reason: 'network' })
     }
     const contentLength = Number(response.headers.get('content-length') ?? 0)
+    if (budget && (!response.body || contentLength > budget.remaining || (segment.byteRange && response.status !== 206))) {
+      await response.body?.cancel()
+      throw new HlsSegmentFastPathError('无法在预览限额内读取分片')
+    }
     if ((!prefixBytes || !response.body) && contentLength > MAX_SEGMENT_BYTES) {
       await response.body?.cancel()
       throw new HlsSegmentFastPathError('HLS 视频分片过大')
@@ -340,6 +368,7 @@ async function fetchSegment(
           const { value, done } = await reader.read()
           throwIfAborted(controller.signal)
           if (done) break
+          if (budget) charge(budget, value.byteLength)
           bytesRead += value.byteLength
           if (!prefixBytes && bytesRead > MAX_SEGMENT_BYTES)
             throw new HlsSegmentFastPathError('HLS 视频分片过大')
@@ -428,6 +457,7 @@ export function createHlsSegmentBufferLoader(
   timeoutMs = DEFAULT_TIMEOUT_MS,
   maxConcurrent = 2,
   trace?: CoverDiagnostic,
+  budget?: PreviewBudget,
 ): HlsSegmentBufferLoader {
   if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1)
     throw new TypeError('maxConcurrent must be a positive integer')
@@ -457,7 +487,7 @@ export function createHlsSegmentBufferLoader(
       const task = queue.shift()!
       task.started = true
       active += 1
-      void fetchSegment(task.segment, task.controller.signal, timeoutMs, trace)
+      void fetchSegment(task.segment, task.controller.signal, timeoutMs, trace, budget)
         .then(task.resolve, (error) => {
           task.reject(error)
           // A failed required/speculative request invalidates the whole batch;
@@ -785,7 +815,13 @@ export async function extractHlsSegmentFrames(options: HlsSegmentExtractOptions)
     throw new HlsSegmentFastPathError('播放源不是 HLS')
   if (!isHlsSegmentFastPathSupported())
     throw new HlsSegmentFastPathError('浏览器不支持 WebCodecs 快速抽帧', { reason: 'capability' })
-  const playlist = await loadHlsMediaPlaylist(options.source.url, options.signal)
+  const preview = options.hlsPreview
+  const budget = preview?.budget
+  if (budget) sourceVideoCodec(options.source)
+  const playlist = preview?.playlist ?? await (budget
+    ? loadHlsMediaPlaylistUncached(options.source.url, options.signal, budget)
+    : loadHlsMediaPlaylist(options.source.url, options.signal))
+  if (preview) preview.playlist = playlist
   const duration = playlist.duration || options.durationHint
   if (!duration || !Number.isFinite(duration))
     throw new HlsSegmentFastPathError('无法确定 HLS 视频时长')
@@ -798,11 +834,18 @@ export async function extractHlsSegmentFrames(options: HlsSegmentExtractOptions)
   const loadSegmentBuffer = createHlsSegmentBufferLoader(options.signal, timeoutMs, 2, (stage, details) => {
     if (stage === 'segment-read') downloadedBytes += details?.bytes ?? 0
     options.trace?.(stage, details)
-  })
+  }, budget)
   const plans = requestedTimes.map(requestedTime => {
     const seekTime = Math.min(Math.max(0, requestedTime), Math.max(0, duration - 0.05))
     return { requestedTime, seekTime, segment: findHlsSegment(playlist.segments, seekTime) }
   })
+  if (budget) {
+    const segment = plans[0]!.segment
+    if (budget.segments.has(segment.startTime)) return []
+    if (budget.segments.size >= Math.floor(playlist.segments.length / 2))
+      throw new HlsSegmentFastPathError('已达到后台分片上限')
+    budget.segments.add(segment.startTime)
+  }
   interface SegmentPlanGroup {
     segment: HlsSegment
     plans: Array<(typeof plans)[number] & { index: number }>

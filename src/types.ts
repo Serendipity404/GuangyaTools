@@ -63,7 +63,7 @@ export interface TaskStatusData {
   };
 }
 
-export type CleanupRuleKind = 'suffix' | 'fileType' | 'fileName' | 'dirName';
+export type CleanupRuleKind = 'suffix' | 'fileType' | 'fileName' | 'dirName' | 'size' | 'quick' | 'keepMedia';
 export type NameMatchMode = 'contains' | 'equals' | 'regex';
 
 export interface CleanupRule {
@@ -74,12 +74,16 @@ export interface CleanupRule {
   fileType?: FileTypeValue;
   matchMode: NameMatchMode;
   caseSensitive: boolean;
+  keyword?: string;
+  minSizeMb?: number;
   maxSizeMb?: number;
 }
 
 export interface CleanupMatch {
   item: GuangyaItem;
   ruleIds: string[];
+  path?: string;
+  review?: boolean;
 }
 
 export interface ProgressInfo {

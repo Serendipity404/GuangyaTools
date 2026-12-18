@@ -87,7 +87,8 @@ vi.mock('@/services/videoGuangyaApi', () => ({
 }))
 
 vi.mock('@/services/videoPlayback', () => playback)
-vi.mock('@/services/videoPlaybackSettings', () => ({
+vi.mock('@/services/videoPlaybackSettings', async importOriginal => ({
+  ...await importOriginal<typeof import('@/services/videoPlaybackSettings')>(),
   loadMasterKernel: () => '自动',
   saveMasterKernel: () => true,
   loadVideoPlaybackSettings: () => ({ version: 1, mode: settings.mode }),

@@ -152,6 +152,16 @@ describe('HLS segment fetching', () => {
     byteRange: { offset: 100, length: 188 },
   }
 
+  it('stops background reads at the shared byte limit even without content-length', async () => {
+    const cap = { remaining: 200, segments: new Set<number>() }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(188), { status: 206 })))
+    const load = createHlsSegmentBufferLoader(undefined, 1000, 1, undefined, cap)
+    await load(segment)
+    expect(cap.remaining).toBe(12)
+    await expect(load({ ...segment, url: segment.url + '?2' })).rejects.toThrow('预览流量')
+    expect(cap.remaining).toBeLessThanOrEqual(0)
+  })
+
   it('deduplicates the same segment request and applies its byte range', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(new Uint8Array(188), {
       status: 206,

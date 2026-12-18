@@ -140,6 +140,36 @@ describe('Master engine audio', () => {
     }
   })
 
+  it('backs off previews during slow progress and recovers after sustained playback', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+    const player = avPlayer()
+    prepareAv.mockResolvedValue({ player, streams: [] })
+    const engine = createEngine(document.createElement('div'), api(), vi.fn(), { kernel: 'AVPlayer' })
+    async function advance(step: bigint, ticks: number) {
+      for (let i = 0; i < ticks; i++) {
+        player.currentTime += step
+        await vi.advanceTimersByTimeAsync(250)
+      }
+    }
+    try {
+      await engine.open(file)
+      await advance(50n, 7)
+      expect(engine.state.buffering).toBe(true)
+      await advance(250n, 10)
+      expect(engine.state.buffering).toBe(false)
+      await advance(0n, 5)
+      expect(engine.state.buffering).toBe(true)
+      await engine.pause(true)
+      await advance(0n, 6)
+      expect(engine.state.buffering).toBe(false)
+    } finally {
+      engine.stop()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('applies volume and mute to AVPlayer without discarding the stored volume', async () => {
     vi.stubGlobal(
       'ResizeObserver',

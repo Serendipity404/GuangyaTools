@@ -38,7 +38,7 @@ export interface VideoDetail {
 export type PlaybackSourceKind = 'mp4' | 'hls'
 
 export type ThumbnailMode = 'mixed' | 'ffmpeg-first' | 'browser-first' | 'ffmpeg-only'
-export type LegacyExtraction = 'avi' | 'flv' | 'asf' | 'rm' | 'ffmpeg'
+export type LegacyExtraction = 'avi' | 'flv' | 'asf' | 'rm' | 'mpegps' | 'ffmpeg'
 
 export interface PlaybackCandidate {
   fileSize?: number

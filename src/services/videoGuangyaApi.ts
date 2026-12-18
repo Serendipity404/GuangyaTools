@@ -85,7 +85,7 @@ function containerAlias(value: string | undefined): string | undefined {
     return 'hls'
   if (normalized.includes('mp4') || normalized.includes('mpeg-4') || normalized.includes('mov') || normalized.includes('quicktime'))
     return 'mp4'
-  if (normalized.includes('mpegts') || normalized.includes('mp2t'))
+  if (normalized.includes('mpegts') || normalized.includes('mpeg-ts') || normalized.includes('mp2t'))
     return 'mpegts'
   if (normalized.includes('matroska') || normalized.includes('mkv'))
     return 'mkv'
@@ -439,6 +439,11 @@ export class VideoGuangyaApi extends BaseGuangyaApi {
     const detail = await this.getDetail(file, signal)
     const resources = selectPlaybackResources(detail.resources)
     const original = (r: VideoResource) => r.isOrigin === true || r.gcid === detail.file.gcid
+    const extractionFor = (resource: VideoResource) => {
+      const kind = legacyExtraction(file.fileName, resource)
+      if (kind !== 'mpegps' || original(resource)) return kind
+      return detail.resources.length === 1 && resource.isOrigin !== false && !isHlsResource(resource) ? kind : undefined
+    }
     if (expandDirect) {
       for (const r of detail.resources) {
         if (isHlsResource(r) || resources.some(item => item.gcid === r.gcid)) continue
@@ -449,7 +454,7 @@ export class VideoGuangyaApi extends BaseGuangyaApi {
       }
     }
     if (!resources.length) {
-      const original = unclassifiedMp4Original(detail) ?? detail.resources.find(resource => legacyExtraction(file.fileName, resource))
+      const original = unclassifiedMp4Original(detail) ?? detail.resources.find(extractionFor)
       if (!original) throw new VideoGuangyaApiError('NO_RESOURCE', '暂不支持该视频编码或封装格式')
       resources.push(original)
     }
@@ -463,7 +468,7 @@ export class VideoGuangyaApi extends BaseGuangyaApi {
         contentIdentity,
         capabilityKey: capabilityKey(resource),
       }
-      const extraction = candidate.kind === 'hls' ? undefined : expandDirect ? 'ffmpeg' : legacyExtraction(file.fileName, resource)
+      const extraction = candidate.kind === 'hls' ? undefined : expandDirect ? 'ffmpeg' : extractionFor(resource)
       if (extraction) {
         candidate.extraction = extraction
         if (original(resource) || !expandDirect && resources.length === 1 && detail.resources.length === 1) candidate.fileSize = detail.fileSize

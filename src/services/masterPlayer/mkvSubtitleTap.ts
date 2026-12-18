@@ -155,7 +155,7 @@ function vint(data: Uint8Array, offset: number): { length: number; value: bigint
   return { length, value, unknown: value === allOnes }
 }
 
-function vintNumber(data: Uint8Array, offset: number): { length: number; value: number } | undefined {
+export function vintNumber(data: Uint8Array, offset: number): { length: number; value: number } | undefined {
   const parsed = vint(data, offset)
   if (!parsed || parsed === 'invalid' || parsed.unknown || parsed.value > BigInt(Number.MAX_SAFE_INTEGER))
     return undefined
@@ -170,7 +170,7 @@ function signedVintNumber(data: Uint8Array, offset: number) {
   return { length: parsed.length, value: parsed.value - bias }
 }
 
-function header(data: Uint8Array, offset: number): ParsedHeader | 'invalid' | undefined {
+export function header(data: Uint8Array, offset: number): ParsedHeader | 'invalid' | undefined {
   const id = elementId(data, offset)
   if (!id) return undefined
   if ('invalid' in id) return 'invalid'

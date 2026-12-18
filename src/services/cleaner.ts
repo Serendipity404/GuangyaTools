@@ -7,7 +7,16 @@ import type {
 } from '../types';
 import type { GuangyaApiLike } from './guangyaApi';
 import type { RequestContext } from './requestContext';
+import { FileType } from '../types';
+import { VIDEO_EXTENSIONS } from './videoFormats';
+import { normalizeCleanupSuffixes } from '../utils/cleanupRulePresentation';
 import { runMutationBatches } from '../utils/batch';
+
+const mediaExtensions = new Set([...VIDEO_EXTENSIONS, ...'mpg mpeg m2v vob divx f4v 3gp 3g2 ogv mxf m2t mks srt ass ssa vtt sub idx sup smi sami scc ttml dfxp lrc usf sbv'.split(' ')]);
+function protectedMedia(item: GuangyaItem): boolean {
+  return item.fileType === FileType.VIDEO || item.fileType === FileType.SUBTITLE ||
+    [item.ext, item.fileName.split('.').pop()].some(ext => mediaExtensions.has((ext || '').trim().replace(/^\./, '').toLowerCase()));
+}
 
 function itemExtension(item: GuangyaItem): string {
   if (item.ext) return item.ext.replace(/^\./, '');
@@ -18,6 +27,7 @@ function itemExtension(item: GuangyaItem): string {
 interface CompiledCleanupRule {
   rule: CleanupRule;
   order: number;
+  matchesFile?: (item: GuangyaItem) => boolean;
   matchesText?: (value: string) => boolean;
 }
 
@@ -26,6 +36,7 @@ interface CompiledCleanupPlan {
   suffixInsensitive: Map<string, CompiledCleanupRule[]>;
   fileTypes: Map<number, CompiledCleanupRule[]>;
   fileNames: CompiledCleanupRule[];
+  fileConditions: CompiledCleanupRule[];
   directoryNames: CompiledCleanupRule[];
 }
 
@@ -53,12 +64,22 @@ export function compileCleanupRules(rules: readonly CleanupRule[]): CompiledClea
     suffixInsensitive: new Map(),
     fileTypes: new Map(),
     fileNames: [],
+    fileConditions: [],
     directoryNames: [],
   };
+  const exclusive = rules.some(rule => rule.enabled && rule.kind === 'keepMedia');
   rules.forEach((rule, order) => {
+    if (exclusive && rule.kind !== 'keepMedia') return;
     if (!rule.enabled || validateCleanupRule(rule)) return;
     const compiled: CompiledCleanupRule = { rule, order };
-    if (rule.kind === 'suffix') {
+    if (rule.kind === 'quick' || rule.kind === 'size' || rule.kind === 'keepMedia') {
+      const extensions = new Set(normalizeCleanupSuffixes(rule.pattern));
+      const keyword = rule.keyword?.trim().toLowerCase();
+      compiled.matchesFile = rule.kind === 'keepMedia' ? item => !protectedMedia(item) : item =>
+        (!extensions.size || extensions.has(itemExtension(item).toLowerCase())) &&
+        (!keyword || item.fileName.toLowerCase().includes(keyword));
+      plan.fileConditions.push(compiled);
+    } else if (rule.kind === 'suffix') {
       pushIndexed(rule.caseSensitive ? plan.suffixSensitive : plan.suffixInsensitive, rule.caseSensitive ? rule.pattern : rule.pattern.toLocaleLowerCase(), compiled);
     } else if (rule.kind === 'fileType') {
       pushIndexed(plan.fileTypes, Number(rule.fileType), compiled);
@@ -71,12 +92,15 @@ export function compileCleanupRules(rules: readonly CleanupRule[]): CompiledClea
 }
 
 function matchesSize(item: GuangyaItem, compiled: CompiledCleanupRule): boolean {
-  return item.resType !== 1 || compiled.rule.maxSizeMb == null || item.fileSize <= compiled.rule.maxSizeMb * 1024 * 1024;
+  const { minSizeMb, maxSizeMb } = compiled.rule;
+  return item.resType !== 1 || ((minSizeMb == null || item.fileSize >= minSizeMb * 1024 ** 2) &&
+    (maxSizeMb == null || item.fileSize <= maxSizeMb * 1024 ** 2));
 }
 
 function compiledMatchesForItem(item: GuangyaItem, plan: CompiledCleanupPlan): CompiledCleanupRule[] {
   const candidates: CompiledCleanupRule[] = [];
   if (item.resType === 1) {
+    for (const condition of plan.fileConditions) if (condition.matchesFile?.(item)) candidates.push(condition);
     const extension = itemExtension(item);
     candidates.push(...(plan.suffixSensitive.get(extension) || []));
     candidates.push(...(plan.suffixInsensitive.get(extension.toLocaleLowerCase()) || []));
@@ -92,6 +116,18 @@ export function validateCleanupRule(rule: CleanupRule): string | null {
   if (!rule.enabled) return null;
   if (rule.maxSizeMb != null && (!Number.isFinite(rule.maxSizeMb) || rule.maxSizeMb < 0)) {
     return '最大大小必须是非负数';
+  }
+  if (rule.kind === 'keepMedia') return null;
+  if (rule.minSizeMb != null && (!Number.isFinite(rule.minSizeMb) || rule.minSizeMb < 0)) return '最小大小必须是非负数';
+  if (rule.minSizeMb != null && rule.maxSizeMb != null && rule.minSizeMb > rule.maxSizeMb) return '最小值不能超过最大值';
+  if (rule.kind === 'size' || rule.kind === 'quick') {
+    if (rule.kind === 'quick' && rule.pattern.trim()) {
+      const suffixes = normalizeCleanupSuffixes(rule.pattern);
+      if (!suffixes.length || suffixes.some(s => /[\\/*?:]/u.test(s))) return '请填写有效的文件后缀';
+      return null;
+    }
+    if (rule.kind === 'quick' && rule.keyword?.trim()) return null;
+    return rule.minSizeMb == null && rule.maxSizeMb == null ? '请至少填写一个条件' : null;
   }
   if (rule.kind === 'fileType') {
     return Number.isInteger(rule.fileType) ? null : '请选择文件类型';
@@ -148,6 +184,27 @@ export async function scanCleanup(
     ?? await api.listAllChildren(parentId, { signal: options.signal, context: options.context, onProgress: options.onProgress });
   options.signal?.throwIfAborted();
   const matches = filterCleanupMatches(items, rules);
+  const dirs = new Map(items.filter(i => i.resType === 2).map(i => [i.fileId, i]));
+  const paths = new Map<string, string>();
+  const protect = rules.some(r => r.enabled && r.kind === 'keepMedia');
+  for (const match of matches) {
+    const { item } = match;
+    if (protect && (!item.fileType || item.fileType === FileType.OTHER)) match.review = true;
+    if (!paths.has(item.parentId)) {
+      const parts: string[] = [];
+      const seen = new Set<string>();
+      let id = item.parentId;
+      while (id && id !== parentId && !seen.has(id)) {
+        seen.add(id);
+        const dir = dirs.get(id);
+        if (!dir) break;
+        parts.unshift(dir.fileName);
+        id = dir.parentId;
+      }
+      paths.set(item.parentId, parts.join('/') || (item.parentId !== parentId && item.parentName) || '.');
+    }
+    match.path = paths.get(item.parentId);
+  }
   options.onProgress?.({
     phase: 'scan',
     message: `扫描完成，命中 ${matches.length} 项`,

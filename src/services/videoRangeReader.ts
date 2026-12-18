@@ -95,13 +95,21 @@ export class VideoRangeReader {
     this.cache.set(start, bytes)
     if (this.mode === 'playback') {
       while (this.cache.size > PLAYBACK_CACHE_BLOCKS) {
-        this.cache.delete(this.cache.keys().next().value!)
+        // A prefetched block can be older than every recently consumed block.
+        // Evict outside the forward window first, preserving LRU order there.
+        const cursor = this.lastReadBlock ?? start
+        for (const offset of this.cache.keys()) {
+          if (offset >= cursor && offset <= cursor + PLAYBACK_PREFETCH_BLOCKS * this.blockBytes) continue
+          this.cache.delete(offset)
+          break
+        }
       }
     }
   }
 
-  private async fetchBlock(start: number, signal?: AbortSignal) {
-    const length = Math.min(this.size - start, this.blockBytes)
+  async readSlice(start: number, length: number, signal = this.signal) {
+    if (this.closed || !Number.isSafeInteger(start) || !Number.isSafeInteger(length) || start < 0 || length <= 0 || start + length > this.size || length > BYTE_LIMIT)
+      throw new RangeReadError('range')
     if (this.mode === 'thumbnail') {
       this.budget.reserved += length
       if (this.budget.reserved > BYTE_LIMIT) throw new RangeReadError('budget')
@@ -132,6 +140,10 @@ export class VideoRangeReader {
     } finally {
       await reader.cancel().catch(() => {})
     }
+  }
+
+  private fetchBlock(start: number, signal?: AbortSignal) {
+    return this.readSlice(start, Math.min(this.size - start, this.blockBytes), signal)
   }
 
   private controllerFor() {

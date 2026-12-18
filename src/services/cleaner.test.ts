@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { FileType, type CleanupRule, type GuangyaItem } from '../types';
-import { filterCleanupMatches, matchesCleanupRule, validateCleanupRule } from './cleaner';
+import { parseCleanerDefaultsPreset, serializeCleanerDefaultsPreset } from './cleanerDefaults';
+import { scanCleanup, filterCleanupMatches, matchesCleanupRule, validateCleanupRule } from './cleaner';
 
 const file = (overrides: Partial<GuangyaItem> = {}): GuangyaItem => ({
   fileId: '1', fileName: 'Advertisement.TXT', fileSize: 2 * 1024 * 1024,
@@ -17,6 +18,27 @@ describe('cleanup rules', () => {
   it('matches suffix case-insensitively and applies the size ceiling', () => {
     expect(matchesCleanupRule(file(), rule({ kind: 'suffix', pattern: 'txt', maxSizeMb: 2 }))).toBe(true);
     expect(matchesCleanupRule(file(), rule({ kind: 'suffix', pattern: 'txt', maxSizeMb: 1.99 }))).toBe(false);
+  });
+
+  it('combines quick conditions, supports inclusive ranges and restores saved filters', () => {
+    const quick = rule({ kind: 'quick', pattern: '.txt, PNG', keyword: 'AD', minSizeMb: 2, maxSizeMb: 2 });
+    expect(matchesCleanupRule(file(), quick)).toBe(true);
+    expect(matchesCleanupRule(file({fileName:'test.txt'}), quick)).toBe(false);
+    expect(matchesCleanupRule(file({fileSize:1}), quick)).toBe(false);
+    expect(matchesCleanupRule(file(), rule({kind:'size', pattern:'', minSizeMb:2}))).toBe(true);
+    expect(validateCleanupRule({...quick, minSizeMb:3})).toBeTruthy();
+    expect(validateCleanupRule(rule({kind:'quick', pattern:''}))).toBeTruthy();
+    const saved = serializeCleanerDefaultsPreset([quick], {includeRecursive:false, recursive:false});
+    expect(parseCleanerDefaultsPreset(saved)?.rules[0]).toMatchObject({keyword:'AD', minSizeMb:2, maxSizeMb:2});
+  });
+
+  it('protects media by either name, extension or type and flags unknown files with paths', async () => {
+    const items = [file({resType:2,fileName:'A',fileId:'a'}),file({resType:2,fileId:'b',parentId:'a',fileName:'B'}),
+      file({fileType:FileType.VIDEO,fileName:'video',ext:''}),file({fileType:FileType.SUBTITLE}),file({ext:'IDX'}),
+      file({fileName:'clip.MkV'}),file({fileName:'sub.SuP'}),file({fileType:FileType.UNKNOWN,parentId:'b',fileId:'x'})];
+    const api = {walkDescendants:async()=>({items,complete:true})} as unknown as Parameters<typeof scanCleanup>[0];
+    const matches = await scanCleanup(api,'root',[rule(),rule({kind:'keepMedia',pattern:'',id:'keep'})],{recursive:true});
+    expect(matches).toMatchObject([{item:{fileId:'x'},path:'A/B',review:true,ruleIds:['keep']}]);
   });
 
   it('matches file type', () => {

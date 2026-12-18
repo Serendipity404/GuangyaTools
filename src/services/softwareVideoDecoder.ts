@@ -22,7 +22,7 @@ async function compileDecoder() {
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))
   const wasm = await new Response(stream).arrayBuffer()
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', wasm))
-  if (Array.from(digest, b => b.toString(16).padStart(2, '0')).join('') !== 'cc38fe7ccc5dedfb479ab89979748a82a31097a75e7647920e724b94a9fc90ec') throw new Error('decoder checksum')
+  if (Array.from(digest, b => b.toString(16).padStart(2, '0')).join('') !== '2e361a12b53e4b6b4b1b0dbb48debaaecc1b511925c1172f91f0ced065147335') throw new Error('decoder checksum')
   return WebAssembly.compile(wasm)
 }
 

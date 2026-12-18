@@ -90,6 +90,7 @@ export function createEngine(
     task.abort()
     subtitleTicket++
     state.generation++
+    seeking = undefined
     state.buffering = false
     clearPgs()
     activeMkvText = undefined
@@ -113,11 +114,16 @@ export function createEngine(
     state.scanNotice = ''
     state.audioId = state.subtitleId = -1
   }
+  let seeking: object | undefined
   function seek(t: number) {
     if (!Number.isFinite(t)) return
     state.time = Math.max(0, Math.min(t, state.duration || t))
     if (video?.readyState) video.currentTime = state.time
-    if (av) void av.seek(BigInt(Math.round(state.time * 1000))).then(() => updateAv()).catch(() => {})
+    if (av) {
+      const current = seeking = {}
+      void av.seek(BigInt(Math.round(state.time * 1000))).then(() => updateAv()).catch(() => {})
+        .finally(() => { if (current === seeking) seeking = undefined })
+    }
     pgs?.refresh()
   }
   function rate(n: number) {
@@ -653,7 +659,10 @@ export function createEngine(
             signal,
             fail,
             finish,
-            { forceMainThread: preset?.mainThread === true },
+            {
+              forceMainThread: preset?.mainThread === true,
+              preferInline: ext === 'mkv' && state.duration > 0 && (candidate.fileSize ?? source.fileSize ?? 0) / state.duration >= 2_000_000,
+            },
           )
         } catch (error) {
           if (
@@ -693,6 +702,14 @@ export function createEngine(
         resize.observe(stage)
         const hasAudio = streams.some((s) => s.codecparProxy.codecType === 1)
         let lastProgress = performance.now()
+        let since = lastProgress, origin = state.time, speed = state.rate
+        const reset = () => {
+          since = lastProgress = performance.now()
+          origin = state.time
+          speed = state.rate
+          state.buffering = false
+        }
+        document.addEventListener('visibilitychange', reset, { signal })
         let subtitlesFinalized = false
         const interval = setInterval(() => {
           if (signal.aborted) return
@@ -708,9 +725,17 @@ export function createEngine(
             }
           }
           const time = Number(player.currentTime) / 1000
-          if (time !== state.time || state.paused) lastProgress = performance.now()
-          state.buffering = performance.now() - lastProgress > 750
+          const now = performance.now()
+          if (time !== state.time) lastProgress = now
           state.time = time
+          if (state.paused || seeking || document.hidden || speed !== state.rate || time < origin) reset()
+          else if (now - lastProgress > 750) state.buffering = true
+          else if (now - since >= 1000) {
+            // Jitter in AVPlayer's clock is normal. Require a full healthy window before resuming previews.
+            state.buffering = (time - origin) * 1000 < (now - since) * speed * (state.buffering ? 0.85 : 0.7)
+            since = now
+            origin = time
+          }
           if (av === player && state.subtitleId >= 0) updateAv()
         }, 250)
         signal.addEventListener(

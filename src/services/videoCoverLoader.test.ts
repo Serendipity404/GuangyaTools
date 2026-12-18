@@ -146,18 +146,18 @@ describe('VideoCoverLoader progressive cache recovery', () => {
     expect(coverFailure(new LegacyVideoError(reason))).toMatchObject({ reason, message: expect.stringMatching(/[\u4e00-\u9fff]/) })
   })
 
-  it('batches uncached AVI slots in one job and excludes cached packet offsets', async () => {
-    const avi = candidate('original', 'mp4', 'h264:avi')
-    avi.extraction = 'avi'
-    const fixture = fakeApi([avi])
-    fixture.getPlaybackSourceForCandidate.mockResolvedValue({ ...sourceFor(avi), extraction: 'avi' })
+  it.each(['avi', 'mpegps'] as const)('batches uncached %s slots in one job and excludes cached packet offsets', async extraction => {
+    const original = candidate('original', 'mp4', `video:${extraction}`)
+    original.extraction = extraction
+    const fixture = fakeApi([original])
+    fixture.getPlaybackSourceForCandidate.mockResolvedValue({ ...sourceFor(original), extraction })
     mocks.getMany.mockResolvedValue([{ ...frame(20), packetPosition: 1001 }, undefined, undefined, undefined, undefined])
     mocks.extractVideoFrames.mockImplementation(async options => {
       expect(options.requestedTimes).toEqual([32, 44, 56, 68])
       expect(options.usedPositions).toEqual([1001])
       for (const time of options.requestedTimes) await options.onFrame(frame(time))
     })
-    const frames = await new VideoCoverLoader(fixture.api).load({ fileId: 'test', fileName: 'sample.avi' })
+    const frames = await new VideoCoverLoader(fixture.api).load({ fileId: 'test', fileName: extraction === 'avi' ? 'sample.avi' : 'sample.MPG' })
     expect(frames).toHaveLength(5)
     expect(mocks.extractVideoFrames).toHaveBeenCalledOnce()
   })

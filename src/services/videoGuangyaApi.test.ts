@@ -426,6 +426,8 @@ describe('resource selection', () => {
     ['sample.mp4', [{ gcid: 'unknown' }]],
     ['sample.mp4', [{ gcid: 'origin', isOrigin: true, info: { video_codec: 'wmv3' } }]],
     ['sample.mp4', [{ gcid: 'origin', isOrigin: true, info: { container: 'asf' } }]],
+    ['sample.MPG', [{ gcid: 'other', isOrigin: false, info: { container: 'mpeg' } }]],
+    ['sample.mpeg', [{ gcid: 'other' }]],
     ['sample.avi', [{ gcid: 'unknown' }]],
     ['sample.mp4', [{}]],
   ] as const)('does not probe untrusted or incompatible %s resources', async (fileName, resources) => {
@@ -436,6 +438,7 @@ describe('resource selection', () => {
   })
 
   it.each([
+    ['sample.MPG', 'MPEG-PS', 'mpegps'], ['sample.MpEg', 'video/mpeg', 'mpegps'], ['sample.mpg', 'mpeg-4', undefined],
     ['fixture.ts', 'asf', 'asf'], ['sample.avi', 'mp4', undefined], ['sample.mkv', 'video/quicktime', undefined], ['sample.mp4', 'avi', 'avi'],
   ])('uses the resolved %s rendition with %s metadata', async (fileName, container, expected) => {
     const api = new VideoGuangyaApi(fakeBridge([], [{ gcid: 'test', info: { video_codec: 'h264', container } }]))
@@ -443,10 +446,17 @@ describe('resource selection', () => {
     expect(source.extraction).toBe(expected)
   })
 
-  it('prefers compatible transcodes over an unclassified MP4 original', async () => {
+  it.each(['mpegts', 'MPEG-TS', 'video/mp2t', 'application/vnd.apple.mpegurl'])('keeps %s out of MPEG-PS', async container => {
+    const api = new VideoGuangyaApi(fakeBridge([], [{ gcid: 'h', info: { container, video_codec: 'h264' } }]))
+    const source = await api.getPlaybackSource({ fileId: 'fixture', fileName: 'video.MPG' })
+    expect(source.kind).toBe('hls')
+    expect(source.extraction).toBeUndefined()
+  })
+
+  it.each(['sample.mp4', 'sample.mpg'])('prefers compatible transcodes over an unclassified %s original', async fileName => {
     const api = new VideoGuangyaApi(fakeBridge([], [{ gcid: 'original', isOrigin: true },
       { gcid: 'transcode', info: { video_codec: 'h264', container: 'mp4' } }]))
-    const candidates = await api.getPlaybackCandidates({ fileId: 'fixture', fileName: 'sample.mp4' })
+    const candidates = await api.getPlaybackCandidates({ fileId: 'fixture', fileName })
     expect(candidates.map(c => c.resource.gcid)).toEqual(['transcode'])
   })
 
@@ -459,7 +469,7 @@ describe('resource selection', () => {
     expect(requests).toHaveLength(1)
   })
 
-  it.each([['avi', 'avi'], ['wmv', 'asf'], ['asf', 'asf'], ['flv', 'flv'], ['rm', 'rm'], ['rmvb', 'rm']])('uses a trusted original for %s when there is no transcode', async (extension, extraction) => {
+  it.each([['MPG', 'mpegps'], ['mpeg', 'mpegps'], ['avi', 'avi'], ['wmv', 'asf'], ['asf', 'asf'], ['flv', 'flv'], ['rm', 'rm'], ['rmvb', 'rm']])('uses a trusted original for %s when there is no transcode', async (extension, extraction) => {
     const api = new VideoGuangyaApi(fakeBridge([], []))
     expect((await api.getPlaybackSource({ fileId: 'legacy', fileName: `sample.${extension}` })).extraction).toBe(extraction)
   })

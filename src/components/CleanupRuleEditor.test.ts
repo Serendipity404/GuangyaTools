@@ -13,6 +13,18 @@ function committed(wrapper: ReturnType<typeof mount>): CleanupRule[] {
 }
 
 describe('CleanupRuleEditor', () => {
+  it('validates size-only drafts before a direct scan', async () => {
+    const wrapper = mount(CleanupRuleEditor);
+    await button(wrapper, '文件大小').trigger('click');
+    await wrapper.get('[aria-label="最小文件大小"]').setValue('3');
+    await wrapper.get('[aria-label="最大文件大小"]').setValue('2');
+    expect(wrapper.vm.commitForScan()).toBe(false);
+    expect(wrapper.emitted('commit')).toBeUndefined();
+    await wrapper.get('[aria-label="最大文件大小"]').setValue('8');
+    expect(wrapper.vm.commitForScan()).toBe(true);
+    expect(committed(wrapper)[0]).toMatchObject({kind:'size', minSizeMb:3, maxSizeMb:8});
+    wrapper.unmount();
+  });
   it('starts clean, synchronizes quick suffix chips, and commits one rule per unique suffix', async () => {
     const wrapper = mount(CleanupRuleEditor);
     expect(wrapper.emitted('pending-change')?.at(-1)).toEqual([false]);

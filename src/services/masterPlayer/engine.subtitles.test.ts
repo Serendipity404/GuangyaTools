@@ -258,6 +258,16 @@ describe('Master engine embedded subtitle discovery and playback', () => {
     }
   })
 
+  it('avoids cross-thread packet copies for high bitrate MKV without changing kernel', async () => {
+    const service = api()
+    vi.mocked(service.getMasterCandidates).mockResolvedValue([{ ...candidate, kind: 'mp4', duration: 100, fileSize: 380_000_000 }] as Awaited<ReturnType<typeof service.getMasterCandidates>>)
+    const engine = createEngine(document.createElement('div'), service, vi.fn(), { kernel: 'AVPlayer' })
+    try {
+      await engine.open(file)
+      await vi.waitFor(() => expect(prepareAv.mock.calls[0]?.[7]?.preferInline).toBe(true))
+    } finally { engine.stop() }
+  })
+
   it('retries once on the main thread when MKV Worker startup fails', async () => {
     const streams = defaultStreams()
     const player = fakePlayer(streams)
@@ -272,8 +282,8 @@ describe('Master engine embedded subtitle discovery and playback', () => {
       await engine.open(file)
       await vi.waitFor(() => expect(engine.state.active).toBe('AVPlayer'))
       expect(prepareAv).toHaveBeenCalledTimes(2)
-      expect(prepareAv.mock.calls[0][7]).toEqual({ forceMainThread: false })
-      expect(prepareAv.mock.calls[1][7]).toEqual({ forceMainThread: true })
+      expect(prepareAv.mock.calls[0][7]).toEqual({ forceMainThread: false, preferInline: false })
+      expect(prepareAv.mock.calls[1][7]).toEqual({ forceMainThread: true, preferInline: false })
       expect(player.play).toHaveBeenCalledTimes(1)
       expect(host.querySelectorAll('div > div')).toHaveLength(1)
     } finally {
@@ -295,7 +305,7 @@ describe('Master engine embedded subtitle discovery and playback', () => {
       await vi.waitFor(() => expect(host.querySelector('video')).toBeTruthy())
       expect(engine.state.scanNotice).toContain('浏览器')
       expect(prepareAv).toHaveBeenCalledTimes(2)
-      expect(prepareAv.mock.calls[1][7]).toEqual({ forceMainThread: true })
+      expect(prepareAv.mock.calls[1][7]).toEqual({ forceMainThread: true, preferInline: false })
     } finally {
       engine.stop()
     }

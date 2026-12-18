@@ -51,17 +51,20 @@ function transactionDone(transaction: IDBTransaction): Promise<void> {
   })
 }
 
+const PREVIEW_TTL = 7 * 86400_000
+
 export class VideoCoverCache {
+  constructor(private readonly previewLimit = 0) {}
   private databasePromise: Promise<IDBDatabase> | undefined
 
   private open(): Promise<IDBDatabase> {
     if (this.databasePromise)
       return this.databasePromise
     this.databasePromise = new Promise((resolve, reject) => {
-      const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION)
+      const request = indexedDB.open(this.previewLimit ? 'guangya-timeline-v1' : DATABASE_NAME, DATABASE_VERSION)
       request.onupgradeneeded = () => {
         if (!request.result.objectStoreNames.contains(STORE_NAME))
-          request.result.createObjectStore(STORE_NAME, { keyPath: 'key' })
+          request.result.createObjectStore(STORE_NAME, { keyPath: 'key' }).createIndex('createdAt', 'createdAt')
       }
       request.onsuccess = () => resolve(request.result)
       request.onerror = () => reject(request.error ?? new Error('IndexedDB open failed'))
@@ -81,7 +84,7 @@ export class VideoCoverCache {
     try {
       const results = await Promise.all(keys.map(async (key) => {
         const stored = await requestResult(store.get(key)) as StoredCoverFrame | undefined
-        if (!stored) return undefined
+        if (!stored || (this.previewLimit && Date.now() - stored.createdAt >= PREVIEW_TTL)) return undefined
         const { key: _key, createdAt: _createdAt, ...frame } = stored
         return frame
       }))
@@ -107,6 +110,32 @@ export class VideoCoverCache {
     signal?.addEventListener('abort', onAbort, { once: true })
     const store = transaction.objectStore(STORE_NAME)
     entries.forEach(entry => store.put(entry))
+    if (this.previewLimit) {
+      const index = store.index('createdAt')
+      const cutoff = Date.now() - PREVIEW_TTL
+      const expired = index.openKeyCursor(IDBKeyRange.upperBound(cutoff))
+      expired.onsuccess = () => {
+        const cursor = expired.result
+        if (cursor) {
+          store.delete(cursor.primaryKey)
+          cursor.continue()
+        }
+      }
+      // Count only fresh entries. A key cursor avoids reading image blobs during eviction.
+      const fresh = IDBKeyRange.lowerBound(cutoff, true)
+      const count = index.count(fresh)
+      count.onsuccess = () => {
+        let excess = count.result - this.previewLimit
+        if (excess <= 0) return
+        const oldest = index.openKeyCursor(fresh)
+        oldest.onsuccess = () => {
+          const cursor = oldest.result
+          if (!cursor) return
+          store.delete(cursor.primaryKey)
+          if (--excess > 0) cursor.continue()
+        }
+      }
+    }
     try { await transactionDone(transaction) }
     finally { signal?.removeEventListener('abort', onAbort) }
   }
@@ -117,6 +146,7 @@ export class VideoCoverCache {
   }
 }
 
+export const timelineCache = new VideoCoverCache(512)
 export const videoCoverCache = new VideoCoverCache()
 
 // Scope the persistent key before hashing. Never expose unscoped rows to a player.

@@ -111,6 +111,7 @@ interface AvModule {
 }
 
 export interface PrepareAvOptions {
+  preferInline?: boolean
   forceMainThread?: boolean
 }
 
@@ -186,7 +187,8 @@ export async function prepareAv(
   signal.throwIfAborted()
   const moduleUrl = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))
   const extLower = ext.toLowerCase()
-  const worker = !options.forceMainThread && shouldUsePlayerWorker(ext)
+  // Without shared memory, passing high-bitrate packets across Worker ports can starve both queues.
+  const worker = !options.forceMainThread && !(options.preferInline && !globalThis.crossOriginIsolated) && shouldUsePlayerWorker(ext)
   let av: Av | undefined
   let runtime: AvModule['default'] | undefined
   let reader: VideoRangeReader | undefined

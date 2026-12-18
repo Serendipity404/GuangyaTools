@@ -14,6 +14,8 @@ interface StoredCleanupRule {
   fileType?: FileTypeValue;
   matchMode: NameMatchMode;
   caseSensitive: boolean;
+  keyword?: string;
+  minSizeMb?: number;
   maxSizeMb?: number;
 }
 
@@ -59,7 +61,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isCleanupRuleKind(value: unknown): value is CleanupRuleKind {
-  return ['suffix', 'fileType', 'fileName', 'dirName'].includes(String(value));
+  return ['suffix', 'fileType', 'fileName', 'dirName', 'quick', 'size'].includes(String(value));
 }
 
 function isNameMatchMode(value: unknown): value is NameMatchMode {
@@ -79,7 +81,11 @@ function parseStoredRule(value: unknown): CleanupRule | null {
   if (value.kind === 'fileType' && !isFileType(value.fileType)) return null;
   if (value.maxSizeMb !== undefined && (typeof value.maxSizeMb !== 'number' || !Number.isFinite(value.maxSizeMb) || value.maxSizeMb < 0)) return null;
 
+  if (value.keyword !== undefined && (typeof value.keyword !== 'string' || value.keyword.length > MAX_PATTERN_LENGTH)) return null;
+  if (value.minSizeMb !== undefined && (typeof value.minSizeMb !== 'number' || !Number.isFinite(value.minSizeMb) || value.minSizeMb < 0)) return null;
   const rule: CleanupRule = {
+    keyword: value.keyword,
+    minSizeMb: value.minSizeMb,
     id: nextRuleId(),
     enabled: value.enabled,
     kind: value.kind,
@@ -103,6 +109,7 @@ export function parseCleanerDefaultsPreset(value: unknown): { rules: CleanupRule
     if (!rule) return null;
     rules.push(rule);
   }
+  if (rules.some(r => r.kind === 'quick') && rules.length !== 1) return null;
   if (!rules.some((rule) => rule.enabled)) return null;
   return { rules, recursive: value.recursive as boolean | undefined };
 }
@@ -115,6 +122,8 @@ function serializeRule(rule: CleanupRule): StoredCleanupRule {
     matchMode: rule.matchMode,
     caseSensitive: rule.caseSensitive,
   };
+  if (rule.keyword) raw.keyword = rule.keyword;
+  if (rule.minSizeMb !== undefined) raw.minSizeMb = rule.minSizeMb;
   if (rule.fileType !== undefined) raw.fileType = rule.fileType;
   if (rule.maxSizeMb !== undefined) raw.maxSizeMb = rule.maxSizeMb;
   if (!parseStoredRule(raw)) throw new Error(`规则「${rule.pattern || rule.kind}」无效，无法保存为默认`);
@@ -180,6 +189,40 @@ export function loadCleanerDefaults(): LoadedCleanerDefaults {
     includesRecursive: parsed.recursive !== undefined,
     source: 'saved',
   };
+}
+
+const SESSION_KEY = 'guangya-tools.cleaner-last-rules';
+
+interface LastRules {
+  advanced: boolean;
+  rules: CleanupRule[];
+  quick: CleanupRule;
+}
+
+// Unlike a runnable preset, the editor may be empty or have every rule disabled.
+export function loadLastRules(): LastRules | undefined {
+  try {
+    const data = GM_getValue<unknown>(SESSION_KEY, undefined);
+    if (!isRecord(data) || data.version !== 1 || typeof data.advanced !== 'boolean' || !Array.isArray(data.rules)) return;
+    const rules: CleanupRule[] = [];
+    for (const raw of data.rules) {
+      const rule = parseStoredRule(raw);
+      if (!rule || rule.kind === 'quick') return;
+      rules.push(rule);
+    }
+    if (!isRecord(data.quick) || data.quick.kind !== 'quick') return;
+    const quick = parseStoredRule({ ...data.quick, enabled: false });
+    if (!quick) return;
+    quick.enabled = true;
+    return { advanced: data.advanced, rules, quick };
+  } catch { return undefined; }
+}
+
+export function saveLastRules({ advanced, rules, quick }: LastRules): void {
+  GM_setValue(SESSION_KEY, {
+    version: 1, advanced, rules: rules.map(serializeRule),
+    quick: serializeRule({ ...quick, enabled: false }),
+  });
 }
 
 export function clearCleanerDefaults(): LoadedCleanerDefaults {

@@ -9,6 +9,7 @@ const props = defineProps<{ rule?: CleanupRule | null; disabled?: boolean; reset
 const emit = defineEmits<{ commit: [rules: CleanupRule[]]; cancel: []; 'pending-change': [pending: boolean] }>();
 const categories: Array<{ value: CleanupRuleKind; label: string }> = [
   { value: 'suffix', label: '文件后缀' }, { value: 'fileType', label: '文件类型' },
+  { value: 'size', label: '文件大小' },
   { value: 'fileName', label: '文件名' }, { value: 'dirName', label: '文件夹名' },
 ];
 const quickSuffixes = ['png', 'jpg', 'txt', 'html'];
@@ -23,7 +24,7 @@ function fingerprint(rule: CleanupRule): string { return JSON.stringify(rule); }
 function resetDraft(): void {
   draft.value = props.rule ? { ...props.rule } : emptyDraft();
   baseline.value = fingerprint(draft.value);
-  advancedOpen.value = Boolean(draft.value.caseSensitive || draft.value.maxSizeMb != null || draft.value.matchMode === 'regex');
+  advancedOpen.value = Boolean(draft.value.kind === 'size' || draft.value.minSizeMb != null || draft.value.caseSensitive || draft.value.maxSizeMb != null || draft.value.matchMode === 'regex');
   errorMessage.value = '';
 }
 watch(() => [props.rule, props.resetKey], resetDraft, { immediate: true });
@@ -39,7 +40,7 @@ function changeCategory(kind: CleanupRuleKind): void {
   if (props.disabled || draft.value.kind === kind) return;
   draft.value = { ...emptyDraft(kind), id: draft.value.id, enabled: draft.value.enabled };
   errorMessage.value = '';
-  advancedOpen.value = false;
+  advancedOpen.value = kind === 'size';
 }
 function toggleSuffix(suffix: string): void {
   if (props.disabled) return;
@@ -64,6 +65,17 @@ function commit(): void {
   emit('commit', next);
   resetDraft();
 }
+function commitForScan(): boolean {
+  if (!pending.value) return true;
+  const d = draft.value;
+  if (!props.rule && d.kind !== 'fileType' && !d.pattern.trim() && d.minSizeMb == null && d.maxSizeMb == null) {
+    cancel();
+    return true;
+  }
+  commit();
+  return !errorMessage.value;
+}
+defineExpose({ commitForScan });
 function cancel(): void {
   if (props.disabled) return;
   resetDraft();
@@ -90,7 +102,7 @@ function cancel(): void {
     <label v-else-if="draft.kind === 'fileType'" class="gya-editor-field">选择文件类型
       <select v-model.number="draft.fileType" :disabled="disabled" aria-label="文件类型"><option v-for="entry in cleanupFileTypes" :key="entry[0]" :value="entry[0]">{{ entry[1] }}</option></select>
     </label>
-    <template v-else>
+    <template v-else-if="draft.kind !== 'size'">
       <label class="gya-editor-field">{{ draft.kind === 'fileName' ? '文件名条件' : '文件夹名条件' }}
         <input v-model="draft.pattern" :disabled="disabled" aria-label="名称匹配内容" :placeholder="draft.matchMode === 'regex' ? '输入正则表达式' : '输入关键词或完整名称'">
       </label>
@@ -105,8 +117,9 @@ function cancel(): void {
       <summary>高级条件<span v-if="advancedSummary"> · {{ advancedSummary }}</span></summary>
       <div class="gya-advanced-fields">
         <label v-if="draft.kind === 'fileName' || draft.kind === 'dirName'"><input :checked="draft.matchMode === 'regex'" type="checkbox" :disabled="disabled" @change="draft.matchMode = ($event.target as HTMLInputElement).checked ? 'regex' : 'contains'"> 使用正则表达式</label>
-        <label v-if="draft.kind !== 'fileType'"><input v-model="draft.caseSensitive" type="checkbox" :disabled="disabled"> 区分大小写</label>
-        <label v-if="draft.kind !== 'dirName'" class="gya-editor-size">文件大小不超过 <input v-model.number="draft.maxSizeMb" type="number" min="0" step="0.1" :disabled="disabled" aria-label="最大文件大小" placeholder="不限" @input="draft.maxSizeMb = ($event.target as HTMLInputElement).value === '' ? undefined : Number(($event.target as HTMLInputElement).value)"> MB</label>
+        <label v-if="draft.kind !== 'fileType' && draft.kind !== 'size'"><input v-model="draft.caseSensitive" type="checkbox" :disabled="disabled"> 区分大小写</label>
+        <label v-if="draft.kind !== 'dirName'" class="gya-editor-size">文件大小不小于 <input :value="draft.minSizeMb" type="number" min="0" step="any" :disabled="disabled" aria-label="最小文件大小" placeholder="不限" @input="draft.minSizeMb = ($event.target as HTMLInputElement).value === '' ? undefined : ($event.target as HTMLInputElement).valueAsNumber"> MB</label>
+        <label v-if="draft.kind !== 'dirName'" class="gya-editor-size">文件大小不超过 <input :value="draft.maxSizeMb" type="number" min="0" step="any" :disabled="disabled" aria-label="最大文件大小" placeholder="不限" @input="draft.maxSizeMb = ($event.target as HTMLInputElement).value === '' ? undefined : Number(($event.target as HTMLInputElement).value)"> MB</label>
       </div>
     </details>
     <p v-if="pending && draft.pattern.trim()" class="gya-draft-summary">{{ cleanupRuleSummary(draft) }}</p>

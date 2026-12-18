@@ -2,6 +2,23 @@ import { GM_deleteValue, GM_getValue, GM_setValue } from '$'
 
 import type { Kernel } from './masterPlayer/engine'
 
+export const previewModes = { save: '节省流量', smart: '智能预加载', fast: '极速预览' } as const
+export type PreviewMode = keyof typeof previewModes
+const previewKey = 'guangya-tools.timeline-preview'
+export function loadPreviewMode(): PreviewMode {
+  try {
+    const mode = GM_getValue<unknown>(previewKey, 'smart')
+    if (mode === 'fast' || mode === 'save') return mode
+  } catch { /* storage unavailable */ }
+  return 'smart'
+}
+export function savePreviewMode(mode: PreviewMode): boolean {
+  try {
+    GM_setValue(previewKey, mode)
+    return true
+  } catch { return false }
+}
+
 const kernelKey = 'guangya-tools.master-kernel'
 export function loadMasterKernel(): Kernel {
   try {

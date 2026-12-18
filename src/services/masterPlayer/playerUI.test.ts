@@ -6,8 +6,10 @@ import MasterSubtitleSettings from '../../components/MasterSubtitleSettings.vue'
 import { defaults, normalizeStyle, subtitlePreferences } from './subtitleStyle'
 import { qualityLabel } from './quality'
 import { createPreview, PreviewCache } from './preview'
+import * as mkv from './mkvPreview'
+import * as hls from '../hlsSegmentFrameExtractor'
 import { extractVideoFrames } from '../videoFrameExtractor'
-import { accountCovers, videoCoverCache } from '../../cache/videoCoverCache'
+import { accountCovers, timelineCache, videoCoverCache } from '../../cache/videoCoverCache'
 import type { PlaybackCandidate } from '../../types/guangya'
 import type { VideoGuangyaApi } from '../videoGuangyaApi'
 
@@ -185,6 +187,263 @@ describe('Master hover', () => {
     expect(show.mock.calls.filter(([f]) => f).map(([f]) => f.seekTime)).toEqual([80])
     p.dispose()
   })
+  it('isolates timeline slots by account and survives unavailable storage', async () => {
+    const read = vi.spyOn(timelineCache, 'getMany').mockRejectedValue(Error('offline'))
+    const write = vi.spyOn(timelineCache, 'setMany').mockRejectedValue(Error('full'))
+    extract.mockResolvedValue([frame(3.3)])
+    for (const account of ['a', 'b', undefined]) {
+      const show = vi.fn()
+      const p = createPreview(api, file, candidate, 100, undefined, show, account)
+      p.request(3.3, false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(show.mock.calls.at(-1)?.[0]?.seekTime).toBe(3.3)
+      p.dispose()
+    }
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(write.mock.calls[0][0]).not.toBe(write.mock.calls[1][0])
+    expect(write.mock.calls[0][1][0]).toMatchObject({ seekTime: 3, sampledAt: 3.3 })
+  })
+  it('reuses a nearby image immediately but refines the settled position', async () => {
+    extract.mockImplementation(async opts => [frame(opts.requestedTimes![0]!)])
+    const show = vi.fn()
+    const p = createPreview(api, file, candidate, 100, undefined, show)
+    p.request(20, false)
+    await vi.advanceTimersByTimeAsync(50)
+    p.cancel()
+    p.request(20.4, false)
+    expect(show.mock.calls.at(-1)?.[0]?.seekTime).toBe(20)
+    await vi.advanceTimersByTimeAsync(300)
+    expect(show.mock.calls.at(-1)?.[0]?.seekTime).toBe(20.4)
+    p.request(80, false)
+    expect(show.mock.calls.at(-1)?.[0]).toBeUndefined()
+    p.dispose()
+  })
+  it('gives the pointer priority, cancels on mode changes and never warms a direct media element', async () => {
+    const warm = vi.spyOn(hls, 'extractHlsSegmentFrames').mockImplementation(({signal}) =>
+      new Promise((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason))))
+    const low = { ...candidate, kind: 'hls' as const }
+    const source = vi.fn(async () => ({ ...low, url: 'https://video.invalid' }))
+    const p = createPreview({getPlaybackCandidates: async () => [candidate, low], getPlaybackSourceForCandidate: source}, file, candidate, 100, undefined, vi.fn())
+    p.prepare('save', 10, 800)
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(source).not.toHaveBeenCalled()
+    p.prepare('smart', 10, 800)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(warm.mock.calls[0][0].requestedTimes).toEqual([10])
+    extract.mockResolvedValue([frame(85)])
+    p.request(85, false)
+    await vi.advanceTimersByTimeAsync(5)
+    expect(warm.mock.calls[0][0].signal?.aborted).toBe(true)
+    expect(extract).toHaveBeenCalledOnce()
+    p.cancel()
+    p.prepare('fast', 0, 800)
+    await vi.advanceTimersByTimeAsync(1000)
+    p.prepare('save', 0, 800)
+    expect(warm).toHaveBeenCalledOnce()
+    p.dispose()
+    const direct = createPreview(api, file, candidate, 100, undefined, vi.fn())
+    direct.prepare('smart', 0, 800)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(extract).toHaveBeenCalledOnce()
+    direct.dispose()
+  })
+  it('limits warm samples across mode changes and stops on pause or disposal', async () => {
+    const warm = vi.spyOn(hls, 'extractHlsSegmentFrames').mockImplementation(async opts => [frame(opts.requestedTimes![0]!)])
+    const low = { ...candidate, kind: 'hls' as const }
+    const p = createPreview({getPlaybackCandidates: async () => [low], getPlaybackSourceForCandidate: async () => ({...low, url:'u'})}, file, low, 100, undefined, vi.fn())
+    p.prepare('smart', 20, 800)
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(warm).toHaveBeenCalledTimes(12)
+    p.prepare('fast', 20, 800)
+    p.pause()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(warm).toHaveBeenCalledTimes(12)
+    p.prepare('fast', 20, 800)
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(warm).toHaveBeenCalledTimes(12)
+    p.dispose()
+  })
+  it('keeps a usable index after a single cluster fails and cancels obsolete reads', async () => {
+    vi.stubGlobal('VideoDecoder', class {})
+    vi.stubGlobal('OffscreenCanvas', class {})
+    const read = vi.fn(async (time: number, signal: AbortSignal) => {
+      if (time === 100) throw Error('cluster')
+      await new Promise(resolve => setTimeout(resolve, 200))
+      signal.throwIfAborted()
+      return frame(time)
+    })
+    vi.spyOn(mkv, 'openMkvPreview').mockResolvedValue(read)
+    extract.mockResolvedValue([frame(100)])
+    const c = { ...candidate, duration: 8335, fileSize: 30e9 }
+    const show = vi.fn()
+    const p = createPreview({ ...api, getPlaybackCandidates: async () => [c] }, { ...file, fileName: 'test.mkv' }, c, 8335, undefined, show)
+    try {
+      p.prepare('fast', 0, 1504)
+      p.request(100, false)
+      await vi.advanceTimersByTimeAsync(300)
+      p.request(2000, false)
+      await vi.advanceTimersByTimeAsync(40)
+      p.request(4000, false)
+      await vi.advanceTimersByTimeAsync(300)
+      expect(read.mock.calls[1]?.[1].aborted).toBe(true)
+      expect(show.mock.calls.at(-1)?.[0]?.seekTime).toBe(4000)
+      expect(extract).toHaveBeenCalledOnce()
+    } finally { p.dispose(); vi.unstubAllGlobals() }
+  })
+  it('loads only the exact fast pointer target, including after small movements and re-entry', async () => {
+    vi.stubGlobal('VideoDecoder', class {})
+    vi.stubGlobal('OffscreenCanvas', class {})
+    const read = vi.fn(async (time: number) => frame(time))
+    vi.spyOn(mkv, 'openMkvPreview').mockResolvedValue(read)
+    const c = { ...candidate, duration: 7754, fileSize: 30e9 }
+    const show = vi.fn()
+    const p = createPreview({ ...api, getPlaybackCandidates: async () => [c] }, { ...file, fileName: 'test.mkv' }, c, 7754, undefined, show)
+    try {
+      p.prepare('fast', 0, 1504)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(read).not.toHaveBeenCalled()
+      p.request(3000, false)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(read).toHaveBeenCalledWith(3000, expect.any(AbortSignal), expect.anything(), true, expect.anything())
+      p.request(3000.1, false)
+      expect(show.mock.calls.at(-1)?.[0]).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(500)
+      expect(show.mock.calls.at(-1)?.[0]?.seekTime).toBe(3000.1)
+      p.cancel()
+      await vi.advanceTimersByTimeAsync(3000)
+      p.request(3000, false)
+      expect(show.mock.calls.at(-1)?.[0]?.seekTime).toBe(3000)
+      p.request(3000.05, true)
+      expect(show.mock.calls.at(-1)?.[0]).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(500)
+      expect(read.mock.calls.map(([t]) => t)).toEqual([3000, 3000.1])
+    } finally { p.dispose(); vi.unstubAllGlobals() }
+  })
+  it('prepares actual MKV images and gives a jump priority over speculative work', async () => {
+    vi.stubGlobal('VideoDecoder', class {})
+    vi.stubGlobal('OffscreenCanvas', class {})
+    const read = vi.fn(async (time: number) => {
+      await new Promise(resolve => setTimeout(resolve, 300))
+      return { ...frame(time), sampledAt: time - 2, keyframeOnly: true }
+    })
+    const open = vi.spyOn(mkv, 'openMkvPreview').mockResolvedValue(read)
+    const c = { ...candidate, duration: 8335, fileSize: 30e9 }
+    const show = vi.fn()
+    const p = createPreview({ ...api, getPlaybackCandidates: async () => [c] }, { ...file, fileName: 'test.mkv' }, c, 8335, undefined, show)
+    try {
+      p.prepare('smart', 100, 1504)
+      await vi.advanceTimersByTimeAsync(1100)
+      expect(open).toHaveBeenCalledOnce()
+      p.request(3000, false)
+      await vi.advanceTimersByTimeAsync(200)
+      p.request(3520, false)
+      p.request(3990, false)
+      await vi.advanceTimersByTimeAsync(550)
+      expect(read.mock.calls.map(c => c[0])).toEqual([100, 130, 3000, 3990])
+      expect(show.mock.calls.at(-1)?.[0]?.sampledAt).toBe(3988)
+      expect(extract).not.toHaveBeenCalled()
+      expect(open).toHaveBeenCalledOnce()
+    } finally { p.dispose(); vi.unstubAllGlobals() }
+  })
+  it('keeps different timestamped frames visible across a 1504px sweep and reverses without stale jumps', async () => {
+    vi.stubGlobal('VideoDecoder', class {})
+    vi.stubGlobal('OffscreenCanvas', class {})
+    const read = vi.fn(async (time: number) => {
+      await new Promise(resolve => setTimeout(resolve, 200))
+      return { ...frame(time), sampledAt: Math.round(time / 8) * 8, keyframeOnly: true }
+    })
+    vi.spyOn(mkv, 'openMkvPreview').mockResolvedValue(read)
+    const c = { ...candidate, duration: 8335, fileSize: 30e9 }
+    const show = vi.fn()
+    const p = createPreview({ ...api, getPlaybackCandidates: async () => [c] }, { ...file, fileName: 'test.mkv' }, c, 8335, undefined, show)
+    try {
+      p.prepare('smart', 100, 1504)
+      let x = 541
+      p.request(x * 8335 / 1504, false)
+      await vi.advanceTimersByTimeAsync(400)
+      for (const dir of [1, -1]) {
+        const times: number[] = []
+        for (let i = 0; i < 40; i++) {
+          x += dir * 3
+          p.request(x * 8335 / 1504, false)
+          await vi.advanceTimersByTimeAsync(40)
+          const time = show.mock.calls.at(-1)?.[0]?.sampledAt
+          if (time !== undefined) times.push(time)
+        }
+        expect(times.length).toBeGreaterThanOrEqual(32)
+        expect(new Set(times).size).toBeGreaterThan(4)
+        expect((times.at(-1)! - times[0]!) * dir).toBeGreaterThan(400)
+        await vi.advanceTimersByTimeAsync(600)
+        expect(Math.abs(show.mock.calls.at(-1)?.[0]?.sampledAt - x * 8335 / 1504)).toBeLessThan(12)
+      }
+      p.request(7800, false)
+      expect(show.mock.calls.at(-1)?.[0]).toBeUndefined()
+    } finally { p.dispose(); vi.unstubAllGlobals() }
+  })
+  it('fills the swept region on leave, caps parallel reads and changes at least ten samples per second on return', async () => {
+    vi.stubGlobal('VideoDecoder', class {})
+    vi.stubGlobal('OffscreenCanvas', class {})
+    let active = 0, peak = 0
+    const read = vi.fn(async (time: number, signal: AbortSignal) => {
+      peak = Math.max(peak, ++active)
+      try {
+        await new Promise<void>((resolve, reject) => {
+          setTimeout(resolve, 250)
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        })
+        return { ...frame(time), sampledAt: Math.round(time / 8) * 8, keyframeOnly: true }
+      } finally { active-- }
+    })
+    vi.spyOn(mkv, 'openMkvPreview').mockResolvedValue(read)
+    const c = { ...candidate, duration: 8335, fileSize: 30e9 }
+    const show = vi.fn()
+    const p = createPreview({ ...api, getPlaybackCandidates: async () => [c] }, { ...file, fileName: 'test.mkv' }, c, 8335, undefined, show)
+    try {
+      p.prepare('smart', 0, 1504)
+      await vi.advanceTimersByTimeAsync(1500)
+      let x = 500
+      for (const dir of [1, -1]) {
+        const seen = new Set<number>()
+        for (let i = 0; i < 40; i++) {
+          x += dir * 3
+          p.request(x * 8335 / 1504, false)
+          await vi.advanceTimersByTimeAsync(40)
+          const sample = show.mock.calls.at(-1)?.[0]?.sampledAt
+          if (sample !== undefined) seen.add(sample)
+        }
+        if (dir < 0) expect(seen.size).toBeGreaterThanOrEqual(17)
+        p.cancel()
+        await vi.advanceTimersByTimeAsync(15000)
+      }
+      expect(peak).toBe(3)
+      p.pause()
+      await vi.advanceTimersByTimeAsync(10)
+      expect(active).toBe(0)
+      const count = read.mock.calls.length
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(read).toHaveBeenCalledTimes(count)
+    } finally { p.dispose(); vi.unstubAllGlobals() }
+  })
+  it('reuses an idle session briefly and closes it after five seconds', async () => {
+    const close = vi.fn()
+    const extractTimes = vi.fn(async ([t]: number[]) => [frame(t)])
+    extract.mockImplementationOnce(async opts => {
+      opts.retainSession?.({ duration: 100, close, extractTimes, publishInitial: async () => [] })
+      return [frame(3)]
+    })
+    const p = createPreview(api, file, candidate, 100, undefined, vi.fn())
+    p.request(3, false)
+    await vi.advanceTimersByTimeAsync(100)
+    p.cancel()
+    await vi.advanceTimersByTimeAsync(500)
+    p.request(40, false)
+    await vi.advanceTimersByTimeAsync(50)
+    expect(extractTimes).toHaveBeenCalledOnce()
+    p.cancel()
+    await vi.advanceTimersByTimeAsync(5100)
+    expect(close).toHaveBeenCalledOnce()
+    p.dispose()
+  })
   it('times out and cools down before retry', async () => {
     extract.mockImplementation(
       ({ signal }) =>
@@ -201,6 +460,21 @@ describe('Master hover', () => {
     await vi.advanceTimersByTimeAsync(200)
     expect(extract).toHaveBeenCalledTimes(2)
     p.dispose()
+  })
+  it('aborts pending preparation when changing episodes or unmounting', async () => {
+    const getPlaybackCandidates = vi.fn((_file: unknown, signal?: AbortSignal) => new Promise<PlaybackCandidate[]>((_, reject) => {
+      signal?.addEventListener('abort', () => reject(signal.reason))
+    }))
+    const wrapper = mount(MasterTimeline, { props: {
+      api: { ...api, getPlaybackCandidates } as unknown as VideoGuangyaApi,
+      file, current: candidate, duration: 100, time: 0, blocked: false, clock: String, previewMode: 'smart',
+    } })
+    await vi.advanceTimersByTimeAsync(1100)
+    await wrapper.setProps({ file: { ...file, fileId: '2' } })
+    expect(getPlaybackCandidates.mock.calls[0][1]?.aborted).toBe(true)
+    await vi.advanceTimersByTimeAsync(1100)
+    wrapper.unmount()
+    expect(getPlaybackCandidates.mock.calls[1][1]?.aborted).toBe(true)
   })
   it('only seeks once on release and cancels pointer preview when leaving', async () => {
     const wrapper = mount(MasterTimeline, {

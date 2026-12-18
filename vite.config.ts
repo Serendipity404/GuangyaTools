@@ -5,13 +5,17 @@ import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import monkey from 'vite-plugin-monkey';
 
-const decoderHash = 'eceee5046bfea3191850643af8ab48776bd6b6af677df0e6407fa8f54e8a6877';
-const decoderRevision = process.env.GYA_DECODER_REVISION ?? '0ddf9205dcef6e101b249af8dfaf4c31829907ea';
+const decoderHash = 'f5e0378deb1059ea3f7b4af3effcbb18e564e78d077ff7021484b12ec342cbe0';
+const decoderRevision = process.env.GYA_DECODER_REVISION ?? 'b95f31d293ff1704eb5786a6e901606d725b114c';
 const localDecoder = process.env.GYA_LOCAL_DECODER === '1';
 const decoderURL = localDecoder ? `http://127.0.0.1:5291/video-decoder.wasm.gz#sha256=${decoderHash}` : `https://raw.githubusercontent.com/Serendipity404/GuangyaTools/${decoderRevision}/src/assets/video-decoder.wasm.gz#sha256=${decoderHash}`;
 
 export default defineConfig(({ mode }) => ({
-  build: mode === 'greasyfork' ? { outDir: localDecoder ? 'dist/greasyfork-local' : 'dist/greasyfork' } : {},
+  build: mode === 'greasyfork' ? {
+    outDir: localDecoder ? 'dist/greasyfork-local' : 'dist/greasyfork',
+    // Keep identifiers readable and preserve template literals while removing indentation.
+    rolldownOptions: { output: { minify: { mangle: false, compress: false } } },
+  } : {},
   resolve: { alias: { '@': resolve(process.cwd(), 'src') } },
   plugins: [
     {
@@ -32,7 +36,7 @@ export default defineConfig(({ mode }) => ({
       userscript: {
         name: '光鸭网盘工具箱',
         namespace: 'https://github.com/Serendipity404/GuangyaTools',
-        version: '0.1.22',
+        version: '0.1.23',
         ...(mode === 'greasyfork' ? { resource: { gyDecoder: decoderURL } } : {}),
         author: 'Serendipity404',
         license: 'MIT AND LGPL-2.1-or-later AND LGPL-3.0-or-later',

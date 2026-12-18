@@ -3,7 +3,7 @@ import * as monkey from '../test/monkeyStub'
 import { __resetMonkeyStorage, GM_getValue, GM_setValue } from '../test/monkeyStub'
 import {
   VIDEO_PLAYBACK_SETTINGS_KEY,
-  loadMasterKernel, saveMasterKernel,
+  loadMasterKernel, saveMasterKernel, loadPreviewMode, savePreviewMode,
   loadVideoPlaybackSettings,
   saveVideoPlaybackSettings,
 } from './videoPlaybackSettings'
@@ -33,6 +33,18 @@ describe('video playback settings', () => {
     expect(loadVideoPlaybackSettings().mode).toBe('master-tab')
     vi.spyOn(monkey, 'GM_setValue').mockImplementationOnce(() => { throw Error() })
     expect(saveMasterKernel('AVPlayer')).toBe(false)
+  })
+
+  it('defaults invalid preview preferences to smart and persists each mode independently', () => {
+    GM_setValue('guangya-tools.timeline-preview', 'other')
+    expect(loadPreviewMode()).toBe('smart')
+    for (const mode of ['fast', 'save', 'smart'] as const) {
+      expect(savePreviewMode(mode)).toBe(true)
+      expect(loadPreviewMode()).toBe(mode)
+    }
+    expect(loadMasterKernel()).toBe('自动')
+    vi.spyOn(monkey, 'GM_setValue').mockImplementationOnce(() => { throw Error() })
+    expect(savePreviewMode('fast')).toBe(false)
   })
 
   it('persists a selected default player', () => {
