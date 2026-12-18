@@ -5,6 +5,8 @@ encode() {
   ffmpeg -y -loglevel error -f lavfi -i testsrc2=duration=12:size=640x360:rate=12 -an -threads 3 -g 12 "$@"
 }
 encode -c:v libx264 -bf 0 tail.mp4
+encode -r 25 -bf 2 -c:v mpeg1video -b:v 3M -output_ts_offset 4 -f mpeg mpeg1.mpg
+encode -r 25 -bf 2 -c:v mpeg2video -b:v 3M -output_ts_offset 4 -f mpeg mpeg2.mpeg
 for target in sample.mov sample.mkv sample.flv sample.avi; do
   ffmpeg -loglevel error -y -i tail.mp4 -c copy "$target"
 done

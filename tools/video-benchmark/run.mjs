@@ -143,7 +143,7 @@ async function run(name, mode) {
         file = { fileId, fileName: name, gcid: fileId, modifiedAt: 'm', duration }
       source.contentIdentity = `${fileId}:m:${duration}`
       source.resource.gcid = fileId
-      source.extraction = { wmv: 'asf', rmvb: 'rm', avi: 'avi', flv: 'flv' }[ext]
+      source.extraction = { mpg: 'mpegps', mpeg: 'mpegps', wmv: 'asf', rmvb: 'rm', avi: 'avi', flv: 'flv' }[ext]
       const loader = new api.VideoCoverLoader({
         getPlaybackCandidates: async () => [source],
         getPlaybackSourceForCandidate: async () => source,
@@ -213,9 +213,9 @@ async function run(name, mode) {
         await api.extractWithMediaElement({ ...opt, requestedTimes: slots })
     } else if (mode === 'media' || mode === 'abortMedia') await api.extractWithMediaElement(opt)
     else if (kind === 'hls') await api.extractHlsSegmentFrames(opt)
-    else if (!['avi', 'flv', 'wmv', 'rmvb'].includes(ext)) throw Error('Requires experimental decoder')
+    else if (!['avi', 'flv', 'wmv', 'rmvb', 'mpg', 'mpeg'].includes(ext)) throw Error('Requires experimental decoder')
     else {
-      source.extraction = { wmv: 'asf', rmvb: 'rm' }[ext] || ext
+      source.extraction = { mpg: 'mpegps', mpeg: 'mpegps', wmv: 'asf', rmvb: 'rm' }[ext] || ext
       await api.extractIndexedFrames(opt)
     }
   } catch (e) {

@@ -30,9 +30,9 @@ libs=(-lwasi-emulated-signal -lwasi-emulated-process-clocks -lwasi-emulated-mman
   --disable-avdevice --disable-swresample --enable-small --enable-cross-compile --arch=wasm32 --target-os=none \
   --cc="${cc[*]}" --ar=llvm-ar --ranlib=llvm-ranlib --nm=llvm-nm \
   --extra-cflags='-O3 -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_GETPID -fno-signed-zeros' \
-  --extra-ldflags="${libs[*]}" --enable-demuxer=avi,asf,rm,flv,mov,matroska \
-  --enable-decoder=hevc,vp8,vp9,h264,wmv1,wmv2,wmv3,vc1,rv10,rv20,rv30,rv40,mpeg4,msmpeg4v3,flv,h263 \
-  --enable-parser=hevc,vp8,vp9,h264,mpeg4video,vc1,h263
+  --extra-ldflags="${libs[*]}" --enable-demuxer=avi,asf,rm,flv,mov,matroska,mpegps,mpegvideo \
+  --enable-decoder=mpeg1video,mpeg2video,hevc,vp8,vp9,h264,wmv1,wmv2,wmv3,vc1,rv10,rv20,rv30,rv40,mpeg4,msmpeg4v3,flv,h263 \
+  --enable-parser=mpegvideo,hevc,vp8,vp9,h264,mpeg4video,vc1,h263
 make -j"${JOBS:-8}"
 "${cc[@]}" -I. -Oz -mexec-model=reactor -Wl,--export=malloc,--strip-all,--max-memory=201326592,-z,stack-size=2097152 \
   "$root/tools/video-decoder/decoder.c" libavformat/libavformat.a libavcodec/libavcodec.a \
